@@ -1,160 +1,86 @@
 # Rescanarr
 
-Rescanarr is a lightweight service that periodically triggers Radarr searches for a rotating subset of movies to determine if there are higher quality movies available.
+Rescanarr works through a Radarr library one movie at a time to look for upgrades. It waits for SABnzbd to be idle and shows progress in a local HTML report.
 
-It is designed for large Radarr libraries where manual rescans or Radarr's built-in search behavior becomes inefficient.
+## How it works
 
-## How It Works
+About once a minute, Rescanarr reads SABnzbd’s full download queue. The queue must be empty across all categories and downloads must be unpaused. A paused queue, an unavailable API, or a response missing the total count holds the scan. SABnzbd’s global queue pause also reflects post-processing when **Pause downloading during post-processing** is enabled. [SABnzbd queue API](https://sabnzbd.org/wiki/configuration/5.2/api#full-queue-output) · [Post-processing settings](https://sabnzbd.org/wiki/configuration/5.2/switches#post-processing)
 
-Rescanarr operates using a **cooldown-based backlog search model**.
+Rescanarr snapshots the library into a pass and records why movies were skipped. Eligible movies that have never been searched come first, followed by the oldest Radarr search timestamps, with file date and title as tie-breakers. Each search uses Radarr’s Interactive Search, takes the first approved downloadable Usenet release mapped to that movie, and rechecks the movie and its Radarr queue. A final SABnzbd check precedes the grab. A job arriving after that check can still overlap the grab.
 
-Each run works like this:
+If the queue fills while a suitable release is being prepared, Rescanarr defers the movie. Deferred movies resume in the order they were deferred, ahead of untouched movies. The worker searches the movie again to refresh the results. Its earlier lookup can advance Radarr’s search timestamp, so Rescanarr uses the saved deferral to continue that movie. Searches are paced at least one minute apart, including searches that find no upgrade.
 
-1. Fetch the entire Radarr movie library
-2. Identify base-eligible movies
-3. Exclude movies newer than `minimum_age_days`
-4. Exclude movies whose Radarr `lastSearchTime` is newer than `search_cooldown_days`
-5. Abort the run early if Radarr's queue has more than `max_queue_items` entries
-6. Prioritize movies that have never been searched, then movies with the oldest `lastSearchTime`
-7. Trigger searches for up to `count` movies
+A pass is finished when its movies have outcomes or are flagged for review. Rescanarr looks for a new eligible pass at most once per hour. Movies added during a pass are considered for the next pass. The last pass remains visible while no movies are eligible.
 
-This keeps Rescanarr focused on stale backlog searches instead of repeatedly re-searching the same titles too soon.
+### Eligibility
 
-In practice:
+A movie must be monitored, released, and free of the configured ignore tag. When available, the movie file’s `dateAdded` must be at least `minimum_age_days` old, and Radarr’s `lastSearchTime` must be at least `search_cooldown_days` old when the movie is first considered. Missing dates preserve the existing eligibility rules. A value of zero disables the corresponding age or search cooldown.
 
-- Fresh library additions are left alone for a while via `minimum_age_days`
-- Recently searched movies are cooled down via `search_cooldown_days`
-- Older titles with no recent search activity float to the top
+Interactive Search uses Radarr’s interactive-enabled indexers. Enable interactive search for the indexers Rescanarr should use. Radarr must have exactly one enabled Usenet client, using the SABnzbd instance that Rescanarr checks, and **Completed Download Handling** enabled. Radarr handles normal downloads and its own failure retries independently.
 
-## Eligibility Rules
+### Grab and import outcomes
 
-A movie is **base eligible** if:
+Rescanarr saves each submission before sending it to Radarr. It looks for a newer matching grab event and tracks that download ID. Import success requires a Radarr import event for the intended movie. A failed download or an import into another movie is reported separately.
 
-- `monitored == true`
-- `status == released`
-- it does **not** have the ignore tag
-- its `dateAdded` is at least `minimum_age_days` days old
+While a grab is awaiting a receipt, Rescanarr holds new searches for up to 15 minutes. A submission that remains ambiguous goes to review. Other movies can continue when SABnzbd allows, and the unresolved movie is held across future passes while Rescanarr continues looking for a receipt. A confirmed grab with no import or failure evidence after 24 hours is also flagged for review. A late matching import can still resolve the report. Rescanarr does not automatically repeat an ambiguous grab.
 
-A movie is **selectable** if:
+## Configuration with Compose
 
-- it is base eligible
-- its `lastSearchTime` is missing, or older than `search_cooldown_days`
+Copy [`.env.example`](.env.example) to `.env` beside the [Compose file](docker-compose.yml) and fill in the two API keys. Keep the real `.env` out of Git. Use the full SABnzbd API key. Edit the other settings directly in Compose. Recreate the container to apply changes to Compose or `.env`. Use `docker compose config --quiet` to validate the service without printing the resolved credentials.
 
-## Features
-
-- No WebGUI
-- No Bloated features
-- Radarr `lastSearchTime` cooldown support
-- Ignore tag support
-- Cron-based scheduling
-- Config reload support
-- Non-root container runtime
-- Environment variable support (`PUID`, `PGID`, `TZ`)
-- File logging with rotation
-
-## Docker Image
-
-Published image:
-
-`ghcr.io/brodybuster/rescanarr`
-
-Example tags:
-
-- `ghcr.io/brodybuster/rescanarr:latest`
-- `ghcr.io/brodybuster/rescanarr:0.1.0`
-
-## Quick Start
-
-Create a configuration directory:
-
-```bash
-mkdir -p config
-```
-
-Create `config/config.yaml`:
-
-```yaml
-radarr_url: "http://radarr:7878"
-api_key: "YOUR_API_KEY"
-
-ignore_tag_name: "ignore"
-
-count: 3
-# Skip movies whose file was added recently.
-# Good for letting RSS and normal Radarr behavior handle fresh downloads first.
-minimum_age_days: 14
-# Skip movies that Radarr has searched recently, even if they are older library items.
-# Good for avoiding repeated backfill searches that usually come up empty.
-search_cooldown_days: 30
-# Abort the run if Radarr already has more than this many queue items.
-# Set to 0 to skip whenever any queue activity is present.
-max_queue_items: 0
-dry_run: false
-
-cron: "*/20 * * * *"
-
-request_timeout: 60
-```
-
-## Docker Compose
-
-Example `docker-compose.yml`:
-
-```yaml
-services:
-  rescanarr:
-    image: ghcr.io/brodybuster/rescanarr:latest
-    container_name: rescanarr
-    restart: unless-stopped
-
-    environment:
-      PUID: "1000"
-      PGID: "1000"
-      TZ: "America/New_York"
-
-    volumes:
-      - ./config:/config
-
-    logging:
-      driver: json-file
-      options:
-        max-size: "5m"
-```
-
-Start the container:
-
-```bash
-docker compose up -d
-```
-
-## Environment Variables
-
-| Variable | Description |
+| Environment variable | Use |
 |---|---|
-| `PUID` | Runtime user ID |
-| `PGID` | Runtime group ID |
-| `TZ` | Timezone inside the container |
+| `RADARR_URL`, `RADARR_API_KEY` | Radarr API base URL and key |
+| `SABNZBD_URL`, `SABNZBD_API_KEY` | SABnzbd API base URL and full API key |
+| `RADARR_WEB_URL`, `SABNZBD_WEB_URL` | Optional browser-facing URLs for dashboard links. Default to the API base URLs |
+| `RESCANARR_IGNORE_TAG_NAME` | Radarr ignore tag. Defaults to `ignore` |
+| `RESCANARR_MINIMUM_AGE_DAYS` | Minimum movie-file age. Defaults to 14 days in the Compose example and 0 for the standalone worker |
+| `RESCANARR_SEARCH_COOLDOWN_DAYS` | Per-movie Radarr search cooldown. Defaults to 30 days |
+| `RESCANARR_DRY_RUN` | Preview selection without a Radarr search, grab, or progress write. The Compose example defaults to `true` |
+| `RESCANARR_REQUEST_TIMEOUT` | Radarr API timeout. Defaults to 60 seconds |
+| `APPDATA_DIR` | Host root for the `rescanarr` bind mount. Defaults to `/mnt/disk.appdata` |
+| `MEDIA_NETWORK` | Existing network Radarr and SABnzbd share. Defaults to `media_apps_default` |
+| `PUID`, `PGID`, `TZ` | Container user, group, and time zone |
 
-Example:
+The default API URLs are `http://radarr:7878` and `http://sabnzbd:8080` on the shared network. If the browser uses a different host name or URL base, set the corresponding `*_WEB_URL` to the address you use to open the app. Use `ghcr.io/brodybuster/rescanarr:0.3.0` or a newer release for the queue worker and dashboard.
 
-```yaml
-environment:
-  PUID: "1000"
-  PGID: "1000"
-  TZ: "America/New_York"
+### Migrating from config.yaml
+
+Copy your current age, cooldown, ignore tag, dry-run settings, and API URLs into the Compose service. Put both keys in `.env`, keep the existing `/config` bind mount, and publish the dashboard port. The new Compose service needs no SABnzbd key-file mount. Complete API environment settings select environment-only configuration even if an old YAML file is still mounted.
+
+The worker still accepts the [legacy YAML format](config.yaml) for installations that use it directly. Environment values override individual YAML fields when the API settings are incomplete. A direct deployment can also set `SABNZBD_API_KEY_FILE` to a mounted key file. The old `cron`, `count`, and `max_queue_items` settings are ignored.
+
+### Persistent storage
+
+Rescanarr stores SQLite at `/config/database/rescanarr.sqlite3` inside the container. The Compose mount places it at `${APPDATA_DIR}/rescanarr/database/rescanarr.sqlite3` on the host. The worker also writes `progress.html` beside the database directory and rotates its logs under `logs/`. Keep the entire appdata mount on upgrades and restarts. Stop Rescanarr before copying the database to another location. Use separate config mounts for different Radarr instances.
+
+### Dashboard and testing
+
+Open `http://<docker-host>:9898/` on your LAN. Change the host port by editing the left side of `9898:9898` in Compose. Use `127.0.0.1:9898:9898` when an existing local reverse proxy serves the page. The dashboard displays the last queue check, the total SABnzbd queue across all categories, and up to three queue entries. It also shows pass totals, recent confirmed imports, and movies needing attention. Movie titles link to Radarr when the worker has their Radarr slug. Older entries gain links when the worker sees those movies again. The report also links directly to Radarr Queue, Radarr History, and SABnzbd.
+
+The HTTP listener serves only the progress page. It does not serve files from the config directory or make requests on behalf of the browser. The page reloads every minute. A standalone deployment can set `RESCANARR_WEB_PORT=0` to turn off the HTTP listener and keep the HTML file.
+
+Run one grab-enabled scanner at a time. For a side-by-side test, leave Library Scan active and set `RESCANARR_DRY_RUN: "true"` in Compose. The dashboard shows the dry-run preview in memory, and the existing database and report file remain available on disk. Before switching grab-enabled scanners, stop the current one and let its submitted Radarr work settle.
+
+For rollback, stop the worker, review any unconfirmed submission in the report and Radarr, then restore the previous image and its configuration. Retain the appdata mount and Radarr database so the worker’s records and Radarr search timestamps survive.
+
+## Development checks
+
+Run from the repository root with Python 3.11 and [requirements.txt](requirements.txt) installed.
+
+```sh
+python3 -m unittest discover -s tests
+python3 -m compileall -q app.py scan_state.py progress_report.py scheduler.py logging_setup.py
+sh -n entrypoint.sh
+git diff --check
 ```
 
-## Configuration
+| Contract | Implementation | Offline verification |
+|---|---|---|
+| Full SABnzbd queue gates search and grab | `Sabnzbd.wait_reason`, `process_movie` | Queue responses, post-search deferral, Radarr duplicate guard |
+| Whole-library progress, eligibility, and FIFO resumption | `ordered_library`, `ScanState` | Pass snapshot, restart, cooldown, deferred ordering, and dry run |
+| Submission and intended import outcomes | `record_submission`, `reconcile`, `Dashboard.publish` | Lost reply, late receipt, matching and mismatched imports, report output |
+| Minute polling and Compose configuration | `load_config`, `scheduler.main` | Environment-only startup settings, legacy YAML, state directory, reload, and legacy scheduler contract |
+| Read-only dashboard, links, and queue display | `progress_report.py`, `Sabnzbd.read_queue` | Queue status and truncation, HTML escaping, secret redaction, and HTTP file isolation |
 
-| Option | Description |
-|---|---|
-| `radarr_url` | Radarr base URL |
-| `api_key` | Radarr API key |
-| `ignore_tag_name` | Tag used to exclude movies from sweeps |
-| `count` | Number of movies selected each run |
-| `minimum_age_days` | Minimum age in days that a movie's `dateAdded` must be before it can be searched |
-| `search_cooldown_days` | Minimum number of days since Radarr last searched the movie before Rescanarr will search it again |
-| `max_queue_items` | Maximum number of Radarr queue items allowed before Rescanarr skips the current run |
-| `dry_run` | Simulate actions without modifying Radarr |
-| `cron` | Cron schedule for sweep runs |
-| `request_timeout` | Radarr API timeout in seconds |
+The test suite uses fixtures and temporary state. Live release selection and import depend on the operators’ Radarr and SABnzbd configuration.

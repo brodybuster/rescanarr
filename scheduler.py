@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generic cron-driven scheduler for one-shot app workers."""
+"""Run one-shot app workers on a polling interval or cron schedule."""
 
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ def handle_shutdown(signum: int, _frame: Optional[object]) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run a one-shot app worker on a cron schedule."
+        description="Run a one-shot app worker on a polling interval or cron schedule."
     )
     parser.add_argument(
         "--app-module",
@@ -136,6 +136,20 @@ def get_app_version() -> str | None:
     return value or None
 
 
+def run_polling_tick(app, config, logger) -> None:
+    started = time.monotonic()
+    try:
+        app.run_once(config, logger)
+    except Exception as error:
+        logger.error("Polling run failed (%s)", type(error).__name__)
+    deadline = started + app.get_poll_interval(config)
+    while not shutdown_requested:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(remaining, 1))
+
+
 def main() -> int:
     args = parse_args()
     app = load_app(args.app_module)
@@ -158,6 +172,9 @@ def main() -> int:
     if app_version:
         logger.info("App version: %s", app_version)
 
+    if start_web_server := getattr(app, "start_web_server", None):
+        start_web_server(initial_config, logger)
+
     last_config = initial_config
     while not shutdown_requested:
         try:
@@ -170,6 +187,11 @@ def main() -> int:
         if current_config != last_config:
             log_config_changes(logger, app, last_config, current_config, "scheduler")
             last_config = current_config
+
+        if hasattr(app, "get_poll_interval"):
+            if not shutdown_requested:
+                run_polling_tick(app, current_config, logger)
+            continue
 
         try:
             cron_schedule = get_cron_schedule(app, current_config)

@@ -1,20 +1,10 @@
 radarr_url: "http://radarr:7878"
 api_key: "<api_key>"
+sabnzbd_url: "http://sabnzbd:8080"
+sabnzbd_api_key_file: "/run/secrets/sabnzbd_api_key"
 
 ignore_tag_name: "ignore"
-
-count: 10
-# Skip movies whose file was added recently.
-# This keeps Rescanarr away from fresh downloads that RSS would usually handle.
 minimum_age_days: 14
-# Skip movies that Radarr searched recently.
-# This avoids retrying stale titles too often when recent searches came up empty.
 search_cooldown_days: 30
-# Abort the run if Radarr already has more than this many queue items.
-# Set to 0 to skip whenever any queue activity is present.
-max_queue_items: 0
 dry_run: true
-
-cron: "0 * * * *"
-
 request_timeout: 60

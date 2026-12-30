@@ -1,32 +1,48 @@
 #!/usr/bin/env python3
 
+import fcntl
 import logging
-import sys
+import os
+import re
+import time
+from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 import requests
 import yaml
 
 from logging_setup import setup_application_logger
+from progress_report import DASHBOARD, QueueJob, QueueSnapshot
+from scan_state import ScanState, posting_key
 
 CONFIG_PATH = Path("/config/config.yaml")
+POLL_SECONDS = 60
+RECEIPT_TIMEOUT = 15 * 60
+IMPORT_TIMEOUT = 24 * 60 * 60
+API_ERRORS = (requests.RequestException, ValueError, KeyError, TypeError)
 
 
 @dataclass
 class AppConfig:
     radarr_url: str
     api_key: str
+    sabnzbd_url: str
+    sabnzbd_api_key_file: Path | None = None
+    state_dir: Path = CONFIG_PATH.parent / "database"
+    report_dir: Path = CONFIG_PATH.parent
     ignore_tag_name: str = "ignore"
-    count: int = 10
     minimum_age_days: int = 0
     search_cooldown_days: int = 30
-    max_queue_items: int = 0
     dry_run: bool = False
-    cron: str = "0 * * * *"
     request_timeout: int = 60
+    sabnzbd_api_key: str = ""
+    radarr_web_url: str = ""
+    sabnzbd_web_url: str = ""
+    web_port: int = 9898
 
 
 def parse_bool(value: Any, field_name: str) -> bool:
@@ -40,23 +56,7 @@ def parse_bool(value: Any, field_name: str) -> bool:
         if normalized in {"false", "no", "0", "off"}:
             return False
 
-    raise ValueError(
-        f"Invalid boolean value for '{field_name}': {value!r}. "
-        "Use true or false."
-    )
-
-
-def format_movie_date_for_log(date_value: Optional[str]) -> str:
-    if not date_value:
-        return "missing"
-
-    try:
-        parsed = datetime.fromisoformat(date_value.replace("Z", "+00:00"))
-    except ValueError:
-        return str(date_value)
-
-    local_dt = parsed.astimezone()
-    return local_dt.strftime("%m-%d-%Y %I:%M:%S %p %Z")
+    raise ValueError(f"Invalid boolean value for '{field_name}'. Use true or false.")
 
 
 def parse_iso_datetime(date_value: Optional[str]) -> Optional[datetime]:
@@ -64,7 +64,8 @@ def parse_iso_datetime(date_value: Optional[str]) -> Optional[datetime]:
         return None
 
     try:
-        return datetime.fromisoformat(date_value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(date_value.replace("Z", "+00:00"))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
     except ValueError:
         return None
 
@@ -92,66 +93,106 @@ def is_old_enough_for_search(movie: dict[str, Any], min_age_days: int) -> bool:
     return date_added <= min_allowed_date
 
 
+def service_url(value: object, name: str) -> str:
+    try:
+        url = urlsplit(str(value))
+        if (url.scheme in {"http", "https"} and url.hostname and not url.username
+                and not url.password and not url.query and not url.fragment):
+            url.port  # Validate the port before this URL can reach a log or request.
+            return str(value).rstrip("/")
+    except ValueError:
+        pass
+    raise ValueError(f"{name} must be an HTTP or HTTPS base URL without credentials")
+
+
 def load_config(path: Path) -> AppConfig:
-    with path.open("r", encoding="utf-8") as f:
-        raw = yaml.safe_load(f) or {}
+    path = Path(path)
+    settings = {
+        "radarr_url": "RADARR_URL", "api_key": "RADARR_API_KEY", "sabnzbd_url": "SABNZBD_URL",
+        "sabnzbd_api_key": "SABNZBD_API_KEY", "sabnzbd_api_key_file": "SABNZBD_API_KEY_FILE",
+        "ignore_tag_name": "RESCANARR_IGNORE_TAG_NAME", "minimum_age_days": "RESCANARR_MINIMUM_AGE_DAYS",
+        "search_cooldown_days": "RESCANARR_SEARCH_COOLDOWN_DAYS", "dry_run": "RESCANARR_DRY_RUN",
+        "request_timeout": "RESCANARR_REQUEST_TIMEOUT", "radarr_web_url": "RADARR_WEB_URL",
+        "sabnzbd_web_url": "SABNZBD_WEB_URL", "web_port": "RESCANARR_WEB_PORT",
+    }
+    raw = {}
+    core = ("RADARR_URL", "RADARR_API_KEY", "SABNZBD_URL")
+    supplied = all(os.environ.get(key) for key in core) and (
+        os.environ.get("SABNZBD_API_KEY") or os.environ.get("SABNZBD_API_KEY_FILE")
+    )
+    if not supplied and path.exists():
+        try:
+            raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except yaml.YAMLError:
+            raise ValueError("config.yaml is not valid YAML") from None
+        if not isinstance(raw, dict):
+            raise ValueError("config.yaml must contain a mapping")
+    for field, name in settings.items():
+        if value := os.environ.get(name):
+            raw[field] = value
 
-    required = ["radarr_url", "api_key"]
-    missing = [k for k in required if not raw.get(k)]
+    required = ("radarr_url", "api_key", "sabnzbd_url")
+    missing = [settings[key] for key in required if not isinstance(raw.get(key), str) or not raw[key].strip()]
+    sab_key = str(raw.get("sabnzbd_api_key") or "").strip()
+    key_file = raw.get("sabnzbd_api_key_file")
+    if not sab_key and not key_file:
+        missing.append("SABNZBD_API_KEY (or SABNZBD_API_KEY_FILE)")
     if missing:
-        raise ValueError(f"Missing required config keys: {', '.join(missing)}")
+        raise ValueError(f"Missing or invalid required config keys: {', '.join(missing)}")
 
-    count = int(raw.get("count", 10))
-    if count <= 0:
-        raise ValueError("Config key 'count' must be greater than 0")
+    numeric = {}
+    for key, default, minimum in (
+        ("minimum_age_days", 0, 0),
+        ("search_cooldown_days", 30, 0),
+        ("request_timeout", 60, 1),
+        ("web_port", 9898, 0),
+    ):
+        try:
+            value = int(raw.get(key, default))
+        except (ValueError, TypeError):
+            raise ValueError(f"{key} must be an integer") from None
+        if value < minimum:
+            raise ValueError(f"{key} must be at least {minimum}")
+        numeric[key] = value
 
-    minimum_age_days_raw = raw.get("minimum_age_days", 0)
-    minimum_age_days = int(minimum_age_days_raw)
-    if minimum_age_days < 0:
-        raise ValueError(
-            "Config key 'minimum_age_days' must be greater than or equal to 0"
-        )
-
-    search_cooldown_days_raw = raw.get("search_cooldown_days", 30)
-    search_cooldown_days = int(search_cooldown_days_raw)
-    if search_cooldown_days < 0:
-        raise ValueError(
-            "Config key 'search_cooldown_days' must be greater than or equal to 0"
-        )
-
-    max_queue_items = int(raw.get("max_queue_items", 0))
-    if max_queue_items < 0:
-        raise ValueError(
-            "Config key 'max_queue_items' must be greater than or equal to 0"
-        )
-
-    dry_run = parse_bool(raw.get("dry_run", False), "dry_run")
-
+    if numeric["web_port"] > 65535:
+        raise ValueError("RESCANARR_WEB_PORT must be at most 65535")
+    radarr_url = service_url(raw["radarr_url"], "RADARR_URL")
+    sabnzbd_url = service_url(raw["sabnzbd_url"], "SABNZBD_URL")
     return AppConfig(
-        radarr_url=str(raw["radarr_url"]).rstrip("/"),
-        api_key=str(raw["api_key"]),
+        radarr_url=radarr_url,
+        api_key=raw["api_key"].strip(),
+        sabnzbd_url=sabnzbd_url,
+        sabnzbd_api_key_file=path.parent / key_file if key_file else None,
+        sabnzbd_api_key=sab_key,
+        radarr_web_url=service_url(raw.get("radarr_web_url") or radarr_url, "RADARR_WEB_URL"),
+        sabnzbd_web_url=service_url(raw.get("sabnzbd_web_url") or sabnzbd_url, "SABNZBD_WEB_URL"),
+        state_dir=path.parent / "database",
+        report_dir=path.parent,
         ignore_tag_name=str(raw.get("ignore_tag_name", "ignore")),
-        count=count,
-        minimum_age_days=minimum_age_days,
-        search_cooldown_days=search_cooldown_days,
-        max_queue_items=max_queue_items,
-        dry_run=dry_run,
-        cron=str(raw.get("cron", "0 * * * *")),
-        request_timeout=int(raw.get("request_timeout", 60)),
+        dry_run=parse_bool(raw.get("dry_run", False), "dry_run"),
+        **numeric,
     )
 
 
 def config_to_dict(config: AppConfig) -> dict[str, object]:
     values = asdict(config)
     values["api_key"] = "***"
+    values["sabnzbd_api_key"] = "***"
     return values
 
 
-def get_cron_schedule(config: AppConfig) -> str | None:
-    return config.cron
+def get_poll_interval(config: AppConfig) -> int:
+    return POLL_SECONDS
+
+
+def start_web_server(config: AppConfig, logger: logging.Logger) -> None:
+    if config.web_port:
+        DASHBOARD.serve(config.report_dir, config.web_port, logger)
 
 
 def setup_logging(config_path: Path) -> tuple[logging.Logger, Path]:
+    config_path = Path(config_path)
     logger, log_file = setup_application_logger(
         app_name="rescanarr",
         log_filename="rescanarr.log",
@@ -176,27 +217,142 @@ class RadarrClient:
     def _url(self, path: str) -> str:
         return f"{self.base_url}{path}"
 
-    def get(self, path: str) -> Any:
-        response = self.session.get(self._url(path), timeout=self.timeout)
+    def request(self, method, path, **kwargs):
+        response = self.session.request(
+            method, self._url(f"/api/v3/{path}"), timeout=self.timeout,
+            allow_redirects=False, **kwargs,
+        )
         response.raise_for_status()
+        if not 200 <= response.status_code < 300:
+            raise ValueError("Unexpected Radarr response")
         return response.json()
 
-    def post(self, path: str, payload: dict[str, Any]) -> Any:
-        response = self.session.post(self._url(path), json=payload, timeout=self.timeout)
-        response.raise_for_status()
-        return response.json()
+    def get(self, path, **query):
+        return self.request("GET", path, params=query)
 
-    def get_tags(self) -> list[dict[str, Any]]:
-        return self.get("/api/v3/tag")
+    def movies(self):
+        rows = self.get("movie")
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError("Invalid Radarr library response")
+        return rows
 
-    def get_queue(self) -> Any:
-        return self.get("/api/v3/queue")
+    def movie(self, movie_id):
+        try:
+            movie = self.get(f"movie/{movie_id}")
+        except requests.HTTPError as error:
+            if error.response is not None and error.response.status_code == 404:
+                return None
+            raise
+        if not isinstance(movie, dict) or movie.get("id") != movie_id:
+            raise ValueError("Invalid Radarr movie response")
+        return movie
 
-    def get_movies(self) -> list[dict[str, Any]]:
-        return self.get("/api/v3/movie")
+    def has_queue_item(self, movie_id):
+        result = self.get("queue", movieIds=movie_id, pageSize=1)
+        total, records = result["totalRecords"], result["records"]
+        if type(total) is not int or total < 0 or not isinstance(records, list):
+            raise ValueError("Invalid Radarr queue response")
+        return bool(total or records)
 
-    def search_movie(self, movie_id: int) -> dict[str, Any]:
-        return self.post("/api/v3/command", {"name": "MoviesSearch", "movieIds": [movie_id]})
+    def movie_history(self, movie_id):
+        history = self.get("history/movie", movieId=movie_id)
+        if not isinstance(history, list):
+            raise ValueError("Invalid Radarr movie history")
+        return history
+
+    def download_history(self, download_id):
+        page = 1
+        while True:
+            result = self.get("history", downloadId=download_id, page=page, pageSize=100)
+            records, total = result["records"], result["totalRecords"]
+            if not isinstance(records, list) or type(total) is not int or total < 0:
+                raise ValueError("Invalid Radarr download history")
+            yield from records
+            if page * 100 >= total:
+                break
+            if not records:
+                raise ValueError("Incomplete Radarr download history")
+            page += 1
+
+    def check_download_client(self):
+        clients = [row for row in self.get("downloadclient")
+                   if row.get("enable") is True and row.get("protocol") == "usenet"]
+        if len(clients) != 1 or clients[0].get("implementation") != "Sabnzbd":
+            return "Expected exactly one enabled Usenet client in Radarr, using SABnzbd"
+        if self.get("config/downloadclient").get("enableCompletedDownloadHandling") is not True:
+            return "Radarr Completed Download Handling is disabled"
+        return None
+
+    def find_release(self, movie_id):
+        releases = self.get("release", movieId=movie_id)
+        if not isinstance(releases, list) or any(not isinstance(row, dict) for row in releases):
+            raise ValueError("Invalid Radarr release response")
+        return next((row for row in releases if (
+            row.get("approved") is True and row.get("downloadAllowed") is True
+            and row.get("rejected") is False and row.get("temporarilyRejected") is False
+            and row.get("mappedMovieId") == movie_id and row.get("protocol") == "usenet"
+            and isinstance(row.get("guid"), str) and row["guid"]
+            and type(row.get("indexerId")) is int and row["indexerId"] > 0
+        )), None)
+
+    def grab(self, release):
+        response = self.request("POST", "release", json={
+            "guid": release["guid"], "indexerId": release["indexerId"],
+        })
+        if not isinstance(response, dict) or response.get("guid") != release["guid"]:
+            raise ValueError("Unrecognized Radarr grab response")
+
+
+class Sabnzbd:
+    def __init__(self, url, key_file, key=""):
+        self.url = url + "/api"
+        self.key_file = key_file
+        self.key = key
+        self.snapshot = None
+
+    def wait_reason(self):
+        self.snapshot = self.read_queue()
+        return self.snapshot.reason
+
+    def read_queue(self):
+        checked_at = int(time.time())
+        try:
+            key = self.key or (self.key_file.read_text(encoding="utf-8").strip() if self.key_file else "")
+        except (OSError, UnicodeError):
+            return QueueSnapshot(checked_at, "SABnzbd API key file is unreadable")
+        if not re.fullmatch(r"[A-Za-z0-9]{32}", key):
+            return QueueSnapshot(checked_at, "SABnzbd requires the full API key")
+        try:
+            response = requests.get(
+                self.url, params={"mode": "queue", "output": "json", "limit": 3, "apikey": key},
+                timeout=10, allow_redirects=False,
+            )
+            if response.status_code != 200:
+                return QueueSnapshot(checked_at, f"SABnzbd queue returned HTTP {response.status_code}")
+            payload = response.json()
+            if "error" in payload or payload.get("status") is False:
+                return QueueSnapshot(checked_at, "SABnzbd queue returned an API error")
+            queue = payload["queue"]
+            paused, slots, total = queue["paused"], queue["slots"], queue["noofslots_total"]
+            paused_all = queue.get("paused_all", False)
+            if (type(paused) is not bool or type(paused_all) is not bool
+                    or not isinstance(slots, list) or any(not isinstance(slot, dict) for slot in slots)
+                    or type(total) is not int or total < len(slots)):
+                return QueueSnapshot(checked_at, "SABnzbd queue response is malformed")
+            reason = None
+            if paused or paused_all:
+                reason = "SABnzbd downloads are paused"
+            elif slots or total:
+                reason = "SABnzbd download queue has jobs"
+            jobs = tuple(QueueJob(
+                str(slot.get("filename") or "Unnamed job"), str(slot.get("cat") or "Default"),
+                str(slot.get("status") or "Unknown"), slot.get("percentage"), str(slot.get("timeleft") or ""),
+            ) for slot in slots[:3])
+            return QueueSnapshot(checked_at, reason, total, paused or paused_all,
+                                 str(queue.get("timeleft") or ""), jobs)
+        except API_ERRORS + (AttributeError,):
+            # Request exceptions can contain the authenticated URL.
+            return QueueSnapshot(checked_at, "Could not verify the SABnzbd queue")
 
 
 def get_tag_id_by_name(tag_name: str, tags: list[dict[str, Any]]) -> Optional[int]:
@@ -206,35 +362,18 @@ def get_tag_id_by_name(tag_name: str, tags: list[dict[str, Any]]) -> Optional[in
     return None
 
 
-def get_queue_records(queue_payload: Any) -> list[dict[str, Any]]:
-    if isinstance(queue_payload, list):
-        return [item for item in queue_payload if isinstance(item, dict)]
-
-    if isinstance(queue_payload, dict):
-        records = queue_payload.get("records")
-        if isinstance(records, list):
-            return [item for item in records if isinstance(item, dict)]
-
-    return []
-
-
-def is_base_eligible(
-    movie: dict[str, Any],
-    ignore_tag_id: Optional[int],
-    min_age_days: int,
-) -> bool:
-    tags = movie.get("tags") or []
-
+def ineligible_reason(movie, ignore_tag_id, min_age_days):
+    if movie is None:
+        return "Movie removed from Radarr"
     if movie.get("monitored") is not True:
-        return False
+        return "Movie is unmonitored"
     if movie.get("status") != "released":
-        return False
-    if ignore_tag_id is not None and ignore_tag_id in tags:
-        return False
+        return "Movie is unreleased"
+    if ignore_tag_id is not None and ignore_tag_id in (movie.get("tags") or []):
+        return "Movie has the ignore tag"
     if not is_old_enough_for_search(movie, min_age_days):
-        return False
-
-    return True
+        return "Movie file is too recent"
+    return None
 
 
 def was_searched_recently(movie: dict[str, Any], search_cooldown_days: int) -> bool:
@@ -249,272 +388,198 @@ def was_searched_recently(movie: dict[str, Any], search_cooldown_days: int) -> b
     return last_search_time > min_allowed_search_time
 
 
-def compute_stats(
-    movies: list[dict[str, Any]],
-    ignore_tag_id: Optional[int],
-    min_age_days: int,
-    search_cooldown_days: int,
-) -> dict[str, int]:
-    stats = {
-        "total": 0,
-        "not_monitored": 0,
-        "not_released": 0,
-        "ignored": 0,
-        "too_recent": 0,
-        "base_eligible": 0,
-        "searched_recently": 0,
-        "never_searched": 0,
-        "selectable": 0,
-    }
-
-    for movie in movies:
-        stats["total"] += 1
-        tags = movie.get("tags") or []
-
-        if movie.get("monitored") is not True:
-            stats["not_monitored"] += 1
-            continue
-
-        if movie.get("status") != "released":
-            stats["not_released"] += 1
-            continue
-
-        if ignore_tag_id is not None and ignore_tag_id in tags:
-            stats["ignored"] += 1
-            continue
-
-        if not is_old_enough_for_search(movie, min_age_days):
-            stats["too_recent"] += 1
-            continue
-
-        stats["base_eligible"] += 1
-
-        if get_movie_last_search_time(movie) is None:
-            stats["never_searched"] += 1
-
-        if was_searched_recently(movie, search_cooldown_days):
-            stats["searched_recently"] += 1
-            continue
-
-        stats["selectable"] += 1
-
-    return stats
+def ordered_library(config, client):
+    ignore_tag = get_tag_id_by_name(config.ignore_tag_name, client.get("tag"))
+    earliest = datetime.min.replace(tzinfo=timezone.utc)
+    movies = []
+    for movie in client.movies():
+        last = parse_iso_datetime(get_movie_last_search_time(movie))
+        added = parse_iso_datetime(get_movie_date_added(movie))
+        reason = ineligible_reason(movie, ignore_tag, config.minimum_age_days)
+        if reason is None and was_searched_recently(movie, config.search_cooldown_days):
+            reason = "Radarr search cooldown"
+        title = str(movie.get("title", "Unknown"))
+        sort_key = (last is not None, last or earliest, added or earliest, title.casefold())
+        movies.append((sort_key, (movie["id"], title, reason, movie.get("titleSlug"))))
+    return [entry for _, entry in sorted(movies, key=lambda item: item[0])]
 
 
-def get_selectable_movies(
-    movies: list[dict[str, Any]],
-    ignore_tag_id: Optional[int],
-    min_age_days: int,
-    search_cooldown_days: int,
-) -> list[dict[str, Any]]:
-    selectable = []
+def reconcile(scan, client):
+    for item in scan.outstanding():
+        download_id = item["download_id"]
+        if not download_id:
+            receipts = client.movie_history(item["movie_id"])
+            receipt = next((event for event in receipts if (
+                event["id"] > item["history_id"] and event["eventType"] == "grabbed"
+                and event.get("downloadId")
+                and isinstance((event.get("data") or {}).get("guid"), str)
+                and posting_key(event["data"]["guid"]) == item["posting"]
+                and str((event.get("data") or {}).get("indexerId")) == str(item["indexer_id"])
+            )), None)
+            if receipt is None:
+                if time.time() - item["submitted_at"] >= RECEIPT_TIMEOUT:
+                    scan.mark(item, "submission_unknown", "No matching Radarr grab receipt. Review required.")
+                continue
+            download_id = receipt["downloadId"]
+            scan.mark(item, "grab_confirmed", "Radarr confirmed the grab", download_id)
 
-    for movie in movies:
-        if not is_base_eligible(movie, ignore_tag_id, min_age_days):
-            continue
-        if was_searched_recently(movie, search_cooldown_days):
-            continue
+        events = [event for event in client.download_history(download_id)
+                  if event.get("downloadId") == download_id and event["id"] > item["history_id"]]
+        imports = [event for event in events if event["eventType"] == "downloadFolderImported"]
+        if any(event.get("movieId") == item["movie_id"] for event in imports):
+            scan.mark(item, "imported", "Radarr confirmed the import for this movie")
+        elif any(type(event.get("movieId")) is int and event["movieId"] > 0 for event in imports):
+            scan.mark(item, "imported_elsewhere", "Radarr imported this download into a different movie")
+        elif failures := [event for event in events if event["eventType"] == "downloadFailed"]:
+            event = max(failures, key=lambda row: row["id"])
+            message = str((event.get("data") or {}).get("message", ""))
+            if re.search(r"missing articles|repair blocks|aborted, cannot be completed", message, re.I):
+                detail = "SABnzbd could not obtain enough Usenet articles or repair blocks"
+            elif re.search(r"unpack|post.processing", message, re.I):
+                detail = "SABnzbd post-processing failed"
+            else:
+                detail = "Radarr recorded a download failure. See the movie's Radarr history."
+            scan.mark(item, "failed", detail)
+        elif time.time() - item["submitted_at"] >= IMPORT_TIMEOUT:
+            scan.mark(item, "import_unconfirmed", "No matching Radarr import. Review required.")
 
-        selectable.append(
-            {
-                "id": int(movie["id"]),
-                "title": str(movie.get("title", "Unknown")),
-                "year": movie.get("year", "Unknown"),
-                "date_added": get_movie_date_added(movie),
-                "last_search_time": get_movie_last_search_time(movie),
-            }
-        )
 
-    return selectable
+def process_movie(config, client, sab, scan, item):
+    movie_id = item["movie_id"]
+    ignore_tag = get_tag_id_by_name(config.ignore_tag_name, client.get("tag"))
+    movie = client.movie(movie_id)
+    scan.remember_title_slug(movie)
+    reason = ineligible_reason(movie, ignore_tag, config.minimum_age_days)
+    if reason is None and not item["searched"] and was_searched_recently(movie, config.search_cooldown_days):
+        reason = "Radarr search cooldown"
+    if reason:
+        scan.mark(item, "skipped", reason)
+        return
 
+    if client.has_queue_item(movie_id):
+        scan.defer(item, "Radarr already has this movie in its queue")
+        return
+    scan.begin_search(item, POLL_SECONDS)
+    scan.status("Searching Radarr")
+    DASHBOARD.publish(config, sab.snapshot, **scan.report_data())
+    release = client.find_release(movie_id)
+    if release is None:
+        scan.mark(item, "no_upgrade", "Radarr returned no suitable release")
+        return
 
-def select_oldest_movies(candidate_movies: list[dict[str, Any]], count: int) -> list[dict[str, Any]]:
-    if not candidate_movies:
-        return []
+    fresh = client.movie(movie_id)
+    scan.remember_title_slug(fresh)
+    reason = ineligible_reason(fresh, ignore_tag, config.minimum_age_days)
+    if reason:
+        scan.mark(item, "skipped", reason)
+        return
+    watched_fields = ("movieFileId", "hasFile", "qualityProfileId", "tags")
+    file_fields = ("quality", "customFormatScore", "languages", "edition")
+    original_file = movie.get("movieFile") or {}
+    current_file = fresh.get("movieFile") or {}
+    if any(movie.get(key) != fresh.get(key) for key in watched_fields):
+        scan.defer(item, "Movie or profile changed during the search")
+        return
+    if any(original_file.get(key) != current_file.get(key) for key in file_fields):
+        scan.defer(item, "Installed movie quality changed during the search")
+        return
+    if client.has_queue_item(movie_id):
+        scan.defer(item, "This movie entered the Radarr queue during the search")
+        return
 
-    minimum_datetime = datetime.min.replace(tzinfo=timezone.utc)
-
-    def movie_sort_key(movie: dict[str, Any]):
-        last_search_time = parse_iso_datetime(movie.get("last_search_time"))
-        date_added = parse_iso_datetime(movie.get("date_added"))
-        return (
-            last_search_time is not None,
-            last_search_time or minimum_datetime,
-            date_added or minimum_datetime,
-            str(movie.get("title", "")).lower(),
-        )
-
-    sorted_movies = sorted(candidate_movies, key=movie_sort_key)
-
-    return sorted_movies[:count]
+    history_id = max((event["id"] for event in client.movie_history(movie_id)), default=0)
+    reason = sab.wait_reason()
+    if reason:
+        scan.defer(item, reason)
+        scan.status(reason)
+        return
+    scan.record_submission(item, release, history_id, POLL_SECONDS)
+    try:
+        client.grab(release)
+    except API_ERRORS:
+        # The client may already have accepted the download. Reconcile before retrying anything.
+        scan.mark(item, "submitting", "Radarr reply uncertain. Waiting for a matching grab receipt.")
+    else:
+        scan.mark(item, "submitting", "Radarr accepted the request. Waiting for a matching grab receipt.")
+    scan.status("Waiting for Radarr to confirm the previous submission")
 
 
 def run_once(config: AppConfig, logger: logging.Logger) -> None:
-    logger.info("Rescanarr Starting")
-    logger.info("Radarr URL: %s", config.radarr_url)
-    logger.info("Ignore tag: %s", config.ignore_tag_name)
-    logger.info("Count: %s", config.count)
-    logger.info("Minimum age: %s day(s)", config.minimum_age_days)
-    logger.info(
-        "Search cooldown: %s day(s)",
-        config.search_cooldown_days,
-    )
-    logger.info("Max queue items: %s", config.max_queue_items)
-    logger.info("Dry run: %s", config.dry_run)
-    logger.info("Cron: %s", config.cron)
-
-    client = RadarrClient(
-        base_url=config.radarr_url,
-        api_key=config.api_key,
-        timeout=config.request_timeout,
-    )
-
-    logger.info("Checking Radarr queue...")
-    queue_payload = client.get_queue()
-    queue_records = get_queue_records(queue_payload)
-    logger.info("Found %s item(s) in Radarr queue", len(queue_records))
-    if len(queue_records) > config.max_queue_items:
-        logger.info(
-            "Radarr queue has %s item(s), which exceeds max_queue_items=%s; aborting this run and waiting for the next schedule",
-            len(queue_records),
-            config.max_queue_items,
-        )
-        return
-
-    logger.info("Fetching Radarr tags...")
-    tags = client.get_tags()
-    logger.info("Fetched %s tag(s)", len(tags))
-
-    ignore_tag_id = get_tag_id_by_name(config.ignore_tag_name, tags)
-    if ignore_tag_id is not None:
-        logger.info(
-            "Using existing ignore tag '%s' with id=%s",
-            config.ignore_tag_name,
-            ignore_tag_id,
-        )
-    else:
-        logger.info(
-            "Ignore tag '%s' not found; ignore filtering disabled",
-            config.ignore_tag_name,
-        )
-
-    logger.info("Fetching Radarr movies...")
-    movies = client.get_movies()
-    logger.info("Fetched %s movie(s)", len(movies))
-
-    stats = compute_stats(
-        movies,
-        ignore_tag_id,
-        config.minimum_age_days,
-        config.search_cooldown_days,
-    )
-    logger.info("Filter summary:")
-    logger.info(" Total library movies: %s", stats["total"])
-    logger.info(" Excluded - not monitored: %s", stats["not_monitored"])
-    logger.info(" Excluded - not released: %s", stats["not_released"])
-    logger.info(" Excluded - ignore tag: %s", stats["ignored"])
-    logger.info(" Excluded - newer than min age: %s", stats["too_recent"])
-    logger.info(" Base eligible: %s", stats["base_eligible"])
-    logger.info(
-        " Excluded - searched within minimum interval: %s",
-        stats["searched_recently"],
-    )
-    logger.info(" Never searched in Radarr: %s", stats["never_searched"])
-    logger.info(" Selectable this run: %s", stats["selectable"])
-
-    logger.info("Building candidate pool...")
-    selectable_movies = get_selectable_movies(
-        movies,
-        ignore_tag_id,
-        config.minimum_age_days,
-        config.search_cooldown_days,
-    )
-
-    logger.info("Selectable movie objects collected: %s", len(selectable_movies))
-    logger.info(
-        "Selecting up to %s eligible movie(s) by oldest last search time...",
-        config.count,
-    )
-    selected_movies = select_oldest_movies(selectable_movies, config.count)
-
-    if not selected_movies:
-        logger.info("No selectable movies found. Exiting.")
-        return
-
-    logger.info("Selected %s movie(s):", len(selected_movies))
-    for movie in selected_movies:
-        logger.info(
-            " - %s (%s)  [Last Search: %s] [Date Added: %s]",
-            movie["title"],
-            movie["year"],
-            format_movie_date_for_log(movie.get("last_search_time")),
-            format_movie_date_for_log(movie.get("date_added")),
-        )
-
+    client = RadarrClient(config.radarr_url, config.api_key, config.request_timeout)
+    sab = Sabnzbd(config.sabnzbd_url, config.sabnzbd_api_key_file, config.sabnzbd_api_key)
     if config.dry_run:
-        logger.info("[DRY RUN] Would initiate %s search(es)", len(selected_movies))
-        logger.info("Dry run complete")
+        reason = sab.wait_reason()
+        if reason:
+            logger.info("[DRY RUN] Waiting | %s", reason)
+            DASHBOARD.publish(config, sab.snapshot, status=reason)
+            return
+        item = ScanState.preview(config.state_dir, config.radarr_url)
+        if item is None:
+            item = next(((movie_id, title, slug) for movie_id, title, reason, slug in ordered_library(config, client)
+                         if reason is None), None)
+        if item:
+            logger.info("[DRY RUN] Would search movie %s | %s", *item[:2])
+            DASHBOARD.publish(config, sab.snapshot, status="Would search the next movie",
+                              next_movie={"title": item[1], "title_slug": item[2]})
+        else:
+            logger.info("[DRY RUN] No eligible movie")
+            DASHBOARD.publish(config, sab.snapshot, status="No eligible movie")
         return
 
-    logger.info("Initiating searches...")
-    search_error: Optional[Exception] = None
-    search_error_traceback = None
+    config.state_dir.mkdir(parents=True, exist_ok=True)
+    with (config.state_dir / "rescanarr.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            logger.info("Another Rescanarr process is using this scan state")
+            return
+        with closing(ScanState(config.state_dir, config.radarr_url, logger)) as scan:
+            try:
+                run_scan(config, client, sab, scan)
+            except API_ERRORS as error:
+                scan.status(f"Waiting for Radarr ({type(error).__name__})")
+                raise
+            finally:
+                DASHBOARD.publish(config, sab.snapshot, **scan.report_data())
 
+
+def run_scan(config, client, sab, scan):
+    reason = sab.wait_reason()
+    reconcile(scan, client)
+    if scan.awaiting_receipt():
+        scan.status("Waiting for Radarr to confirm the previous submission")
+        return
+
+    if reason:
+        scan.status(reason)
+        return
+    if not scan.search_due():
+        return
+
+    item = scan.next_movie()
+    if item is None and scan.can_start_pass():
+        scan.snapshot(ordered_library(config, client))
+        item = scan.next_movie()
+    if item is None:
+        scan.status("No movie ready for search")
+        return
+
+    reason = client.check_download_client()
+    if reason:
+        scan.status(reason)
+        return
+    scan.status("Scanning the library")
     try:
-        for index, movie in enumerate(selected_movies, start=1):
-            logger.info(
-                "[%s/%s] Starting search for %s (%s) [id=%s]",
-                index,
-                len(selected_movies),
-                movie["title"],
-                movie["year"],
-                movie["id"],
-            )
-            response = client.search_movie(movie["id"])
-            command_id = response.get("id", "unknown")
-            command_name = response.get("name", "unknown")
-            logger.info(
-                "[%s/%s] Search command accepted: name=%s id=%s",
-                index,
-                len(selected_movies),
-                command_name,
-                command_id,
-            )
-    except Exception as exc:
-        search_error = exc
-        search_error_traceback = exc.__traceback__
-
-    if search_error is not None:
-        raise search_error.with_traceback(search_error_traceback)
-
-    logger.info("Rescanarr Finished")
-
-
-def main() -> int:
-    try:
-        config = load_config(CONFIG_PATH)
-        logger, log_file = setup_logging(CONFIG_PATH)
-    except Exception as exc:
-        print(f"Failed to load config: {exc}", file=sys.stderr)
-        return 1
-
-    logger.info("Config loaded")
-    logger.info("Log file %s", log_file)
-
-    try:
-        run_once(config, logger)
-    except requests.HTTPError as exc:
-        logger.error("HTTP error: %s", exc)
-        if exc.response is not None:
-            logger.error("Response status: %s", exc.response.status_code)
-            logger.error("Response body: %s", exc.response.text)
-        return 1
-    except Exception:
-        logger.exception("Run failed")
-        return 1
-
-    return 0
+        process_movie(config, client, sab, scan, item)
+    except API_ERRORS as error:
+        scan.record_search_error(item, type(error).__name__)
+    finally:
+        scan.finish_search(item, POLL_SECONDS)
+        if scan.current_status() in {"Scanning the library", "Searching Radarr"}:
+            scan.status("Waiting for the next search slot")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from scheduler import main
+
+    raise SystemExit(main())

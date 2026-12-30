@@ -1,0 +1,11 @@
+# Changelog
+
+## 0.3.0 (2026-12-30)
+
+- Replace timed batches with one-movie searches gated by SABnzbd’s full, unpaused download queue.
+- Preserve library passes, deferred movie order, and submission evidence in SQLite across restarts.
+- Publish a local HTML progress report with pass totals, confirmed imports, and failures or unresolved attempts.
+- Add `sabnzbd_url` and `sabnzbd_api_key_file` for legacy YAML configurations. Store SQLite under the persistent `/config` mount. The previous batch settings are ignored.
+- Keep dry run available for observing the queue and movie selection without searching or writing scan progress.
+- Serve the progress dashboard over HTTP with SABnzbd queue status, Radarr activity and movie links, and a read-only dry-run preview.
+- Read API keys from `.env` and configure the browser-facing URLs and port in Compose. Legacy YAML remains available for existing installations.

@@ -1,0 +1,107 @@
+import logging
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+from unittest.mock import patch
+
+import app
+from progress_report import Dashboard, QueueJob, QueueSnapshot
+from scan_state import ScanState
+
+
+ENV = {
+    "RADARR_URL": "http://radarr:7878",
+    "RADARR_API_KEY": "radarr-fixture-secret",
+    "RADARR_WEB_URL": "https://radarr.example/radarr",
+    "SABNZBD_URL": "http://sabnzbd:8080",
+    "SABNZBD_API_KEY": "s" * 32,
+    "SABNZBD_WEB_URL": "https://sab.example/sab",
+    "RESCANARR_DRY_RUN": "true",
+}
+
+
+class EnvironmentAndDashboardTests(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = Path(folder)
+        self.enterContext(patch.dict("os.environ", ENV, clear=True))
+        self.config = app.load_config(self.path / "config.yaml")
+
+    def test_env_only_configuration_and_redaction(self):
+        self.assertFalse((self.path / "config.yaml").exists())
+        self.assertEqual(self.config.radarr_url, ENV["RADARR_URL"])
+        self.assertEqual(self.config.radarr_web_url, ENV["RADARR_WEB_URL"])
+        self.assertEqual(self.config.state_dir, self.path / "database")
+        self.assertTrue(self.config.dry_run)
+        self.assertEqual(self.config.web_port, 9898)
+        self.assertNotIn(ENV["RADARR_API_KEY"], repr(app.config_to_dict(self.config)))
+        self.assertNotIn(ENV["SABNZBD_API_KEY"], repr(app.config_to_dict(self.config)))
+
+        # Environment-only deployments can keep an old config in the mounted directory.
+        (self.path / "config.yaml").write_text("[invalid old config")
+        self.assertEqual(app.load_config(self.path / "config.yaml"), self.config)
+
+    def test_queue_and_movie_links_escape_data_and_keep_credentials_off_the_page(self):
+        dashboard = Dashboard()
+        queue = QueueSnapshot(1800000000, "Pending", 4, False, "0:18:00", (
+            QueueJob("<script>alert(1)</script>", "tv", "Downloading", "68", "0:03:00"),
+        ))
+        dashboard.publish(self.config, queue, "Waiting for SABnzbd",
+                          next_movie={"title": "The Game", "title_slug": "2649"})
+        html = dashboard.page.decode()
+        self.assertIn("Showing 1 of 4 jobs", html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertIn("https://radarr.example/radarr/movie/2649", html)
+        self.assertIn("https://radarr.example/radarr/activity/queue", html)
+        self.assertIn("https://sab.example/sab", html)
+        self.assertNotIn(ENV["SABNZBD_API_KEY"], html)
+        self.assertNotIn(ENV["RADARR_API_KEY"], html)
+        self.assertFalse((self.path / "progress.html").exists())
+
+        dashboard.publish(self.config, QueueSnapshot(1800000060, "SABnzbd queue returned HTTP 503"),
+                          "Waiting for SABnzbd")
+        html = dashboard.page.decode()
+        self.assertIn("Queue unavailable", html)
+        self.assertIn("Last successful check", html)
+        self.assertNotIn("4 jobs", html)
+
+    def test_web_server_serves_progress_and_does_not_serve_config_files(self):
+        (self.path / "config.yaml").write_text("private-host-settings")
+        dashboard = Dashboard()
+        dashboard.publish(self.config, None, "Dry-run preview")
+        server = dashboard.serve(self.path, 0, logging.getLogger("test"), host="127.0.0.1")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
+        with urlopen(base + "/", timeout=3) as response:
+            self.assertIn(b"Dry-run preview", response.read())
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+        with urlopen(Request(base + "/progress.html", method="HEAD"), timeout=3) as response:
+            self.assertEqual(response.read(), b"")
+        for path in ("/config.yaml", "/database/rescanarr.sqlite3", "/logs/", "/%2e%2e/config.yaml"):
+            with self.assertRaises(HTTPError) as error:
+                urlopen(base + path, timeout=3)
+            self.assertEqual(error.exception.code, 404)
+            error.exception.close()
+
+    def test_existing_progress_table_migrates_without_resetting_rows(self):
+        directory = self.config.state_dir
+        directory.mkdir()
+        db = sqlite3.connect(directory / "rescanarr.sqlite3")
+        try:
+            db.executescript("""
+                CREATE TABLE movies (
+                    movie_id INTEGER, pass_id INTEGER, title TEXT, state TEXT
+                );
+                INSERT INTO movies VALUES (1, 1, 'A finished movie', 'imported');
+            """)
+        finally:
+            db.close()
+        scan = ScanState(directory, self.config.radarr_url, logging.getLogger("test"))
+        self.addCleanup(scan.close)
+        scan.remember_title_slug({"id": 1, "titleSlug": "2649"})
+        record = scan.db.execute("SELECT title, state, title_slug FROM movies").fetchone()
+        self.assertEqual(tuple(record), ("A finished movie", "imported", "2649"))

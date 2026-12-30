@@ -1,0 +1,116 @@
+  #rescanarr-progress {
+    color-scheme: light dark;
+    --rp-page: light-dark(#edf0eb,#141915);
+    --rp-surface: light-dark(#fbfcf9,#1d241f);
+    --rp-ink: light-dark(#18271f,#eaf0e9);
+    --rp-dim: light-dark(#526158,#aab9ae);
+    --rp-line: light-dark(#d9e1d8,#364239);
+    --rp-green: light-dark(#286449,#8dd4a8);
+    --rp-green-fill: light-dark(#d7eddf,#284d3b);
+    --rp-track: light-dark(#e2e9e0,#334239);
+    --rp-amber: light-dark(#694410,#f0ca85);
+    --rp-amber-bg: light-dark(#f8efd9,#302920);
+    --rp-amber-icon: light-dark(#f1dfb2,#4a3a25);
+    --rp-amber-line: light-dark(#eadcb8,#59472e);
+    --rp-red: light-dark(#9c3f36,#f4aaa0);
+    --rp-red-fill: light-dark(#fae8e3,#422d29);
+    box-sizing: border-box;
+    background: var(--rp-page);
+    color: var(--rp-ink);
+    border: 1px solid var(--rp-line);
+    border-radius: 16px;
+    font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  #rescanarr-progress *, #rescanarr-progress *::before, #rescanarr-progress *::after { box-sizing: inherit; }
+  #rescanarr-progress :is(h1,h2,p,ul,dl,dd) { margin: 0; }
+  #rescanarr-progress a { color: var(--rp-green); text-decoration: none; }
+  #rescanarr-progress a:hover { text-decoration: underline; text-underline-offset: 3px; }
+  #rescanarr-progress .topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 26px;
+    background: var(--rp-surface); border-bottom: 1px solid var(--rp-line);
+    border-radius: 15px 15px 0 0;
+  }
+  #rescanarr-progress .brand { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 720; }
+  #rescanarr-progress :is(.brand-icon,.worker-icon) { display: grid; place-items: center; flex: none; }
+  #rescanarr-progress .brand-icon { width: 28px; height: 28px; border-radius: 7px; color: var(--rp-green); background: var(--rp-green-fill); }
+  #rescanarr-progress :is(.brand-icon,.worker-icon) svg { width: 17px; height: 17px; }
+  #rescanarr-progress .sample { color: var(--rp-dim); font-size: 12px; white-space: nowrap; }
+  #rescanarr-progress .content { padding: clamp(15px, 3.2vw, 31px); display: grid; gap: 14px; }
+  #rescanarr-progress .page-heading { display: flex; align-items: end; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding: 1px 0 6px; }
+  #rescanarr-progress h1 { font-size: clamp(28px, 4.6vw, 43px); letter-spacing: -.055em; line-height: 1.07; font-weight: 710; }
+  #rescanarr-progress .page-heading p { margin-top: 5px; color: var(--rp-dim); }
+  #rescanarr-progress nav { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+  #rescanarr-progress nav a { background: var(--rp-surface); border: 1px solid var(--rp-line); border-radius: 7px; padding: 6px 9px; font-size: 12px; font-weight: 620; }
+  #rescanarr-progress .worker { display: flex; align-items: center; gap: 11px; padding: 12px 16px; background: var(--rp-amber-bg); border: 1px solid var(--rp-amber-line); color: var(--rp-amber); border-radius: 11px; }
+  #rescanarr-progress .worker-icon { width: 32px; height: 32px; border-radius: 8px; background: var(--rp-amber-icon); }
+  #rescanarr-progress .worker-message { flex: 1; min-width: 0; }
+  #rescanarr-progress .worker p { font-size: 12px; margin-top: 2px; }
+  #rescanarr-progress .worker a { color: inherit; font-weight: 650; text-decoration: underline; text-underline-offset: 2px; }
+  #rescanarr-progress .worker-time { display: grid; text-align: right; align-self: center; font-size: 12px; white-space: nowrap; }
+  #rescanarr-progress .overview { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
+  #rescanarr-progress .surface { min-width: 0; background: var(--rp-surface); border: 1px solid var(--rp-line); border-radius: 11px; padding: 15px 17px; }
+  #rescanarr-progress h2 { font-size: 16px; font-weight: 710; letter-spacing: -.025em; }
+  #rescanarr-progress .section-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; }
+  #rescanarr-progress .section-heading a { font-size: 12px; font-weight: 640; }
+  #rescanarr-progress .pass-value { margin-top: 8px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 8px; }
+  #rescanarr-progress .pass-value strong { font-size: 36px; font-weight: 710; line-height: 1.05; letter-spacing: -.055em; }
+  #rescanarr-progress .pass-value span { color: var(--rp-dim); font-size: 12px; }
+  #rescanarr-progress .pass-meter { display: flex; align-items: center; gap: 9px; margin-top: 7px; color: var(--rp-green); font-size: 12px; }
+  #rescanarr-progress progress { appearance: none; flex: 1; min-width: 0; width: 100%; border: 0; height: 7px; border-radius: 8px; background: var(--rp-track); color: var(--rp-green); overflow: hidden; }
+  #rescanarr-progress progress::-webkit-progress-bar { background: var(--rp-track); border-radius: 8px; }
+  #rescanarr-progress progress::-webkit-progress-value { background: var(--rp-green); border-radius: 8px; }
+  #rescanarr-progress progress::-moz-progress-bar { background: var(--rp-green); border-radius: 8px; }
+  #rescanarr-progress :is(.pass-note,.queue-note,.queued,.section-count) { color: var(--rp-dim); font-size: 12px; }
+  #rescanarr-progress .pass-note { margin-top: 4px; }
+  #rescanarr-progress .pass-counts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px 12px; padding-top: 9px; margin-top: 10px; border-top: 1px solid var(--rp-line); }
+  #rescanarr-progress .pass-counts div { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  #rescanarr-progress .pass-counts dt { font-size: 12px; color: var(--rp-dim); }
+  #rescanarr-progress .pass-counts dd { font-weight: 710; }
+  #rescanarr-progress .queue-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; margin-top: 9px; }
+  #rescanarr-progress .queue-summary > span { display: inline-flex; align-items: center; gap: 5px; color: var(--rp-green); font-size: 12px; }
+  #rescanarr-progress .queue-summary .queue-eta { margin-left: auto; color: var(--rp-dim); }
+  #rescanarr-progress .dot { border-radius: 50%; width: 6px; height: 6px; background: var(--rp-green); }
+  #rescanarr-progress :is(.job-list,.outcome-list) { list-style: none; padding: 0; }
+  #rescanarr-progress .job-list { margin-top: 6px; }
+  #rescanarr-progress :is(.job-list li,.outcome-list li) { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; border-top: 1px solid var(--rp-line); }
+  #rescanarr-progress .job-list li { padding: 5px 0; }
+  #rescanarr-progress .job-list li > div:first-child { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 7px; }
+  #rescanarr-progress .job-list strong { font-size: 12px; font-weight: 650; }
+  #rescanarr-progress .job-list li > div:first-child span { font-size: 11px; color: var(--rp-dim); }
+  #rescanarr-progress .job-progress { display: flex; align-items: center; justify-content: flex-end; gap: 5px; font-size: 11px; color: var(--rp-green); }
+  #rescanarr-progress .job-progress progress { flex: none; width: 35px; height: 4px; }
+  #rescanarr-progress .queue-note { margin-top: 4px; }
+  #rescanarr-progress .positive { color: var(--rp-green); }
+  #rescanarr-progress .warning-text { color: var(--rp-amber); }
+  #rescanarr-progress .failure-text { color: var(--rp-red); }
+  #rescanarr-progress .outcomes { padding-bottom: 3px; }
+  #rescanarr-progress .outcome-list { margin-top: 8px; }
+  #rescanarr-progress .outcome-list li { padding: 8px 0; min-height: 49px; }
+  #rescanarr-progress .outcome-list a { color: var(--rp-ink); font-weight: 670; font-size: 13px; }
+  #rescanarr-progress .outcome-list a span { color: var(--rp-green); }
+  #rescanarr-progress .outcome-list :is(p,time) { font-size: 12px; color: var(--rp-dim); }
+  #rescanarr-progress .outcome-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 10px; }
+  #rescanarr-progress .outcome-tag { font-size: 11px; font-weight: 690; border-radius: 5px; padding: 2px 6px; }
+  #rescanarr-progress .outcome-tag.warning-text { background: var(--rp-amber-bg); }
+  #rescanarr-progress .outcome-tag.failure-text { background: var(--rp-red-fill); }
+  #rescanarr-progress .outcome-tag.positive { background: var(--rp-green-fill); }
+  @media (max-width: 580px) {
+    #rescanarr-progress .overview { grid-template-columns: minmax(0,1fr); }
+    #rescanarr-progress .topbar { padding-left: 15px; }
+    #rescanarr-progress .worker { padding-inline: 10px; gap: 8px; }
+    #rescanarr-progress .outcome-list li { align-items: flex-start; }
+  }
+  @media (pointer: coarse) {
+    #rescanarr-progress nav a { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; }
+  }
+body { margin: 0; background: light-dark(#edf0eb,#141915); color-scheme: light dark; }
+#rescanarr-progress { max-width: 1050px; margin: 16px auto; }
+#rescanarr-progress .empty { margin: 9px 0; color: var(--rp-dim); }
+#rescanarr-progress .queue-summary .pause { color: var(--rp-amber); }
+#rescanarr-progress .pause .dot { background: var(--rp-amber); }
+#rescanarr-progress .worker-time [hidden] { display: none; }
+#rescanarr-progress .job-list strong, #rescanarr-progress .outcome-list strong { overflow-wrap: anywhere; }
+@media (max-width: 580px) {
+  #rescanarr-progress { margin: 0; border-radius: 0; }
+}

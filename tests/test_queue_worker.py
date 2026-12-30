@@ -1,0 +1,316 @@
+import logging
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import requests
+import yaml
+
+import app
+import scheduler
+from scan_state import ScanState
+
+
+RELEASE = {
+    "guid": "posting", "indexerId": 8, "mappedMovieId": 1,
+    "approved": True, "downloadAllowed": True, "rejected": False,
+    "temporarilyRejected": False, "protocol": "usenet",
+}
+
+
+def movie(movie_id=1, **changes):
+    return {
+        "id": movie_id, "title": f"Movie {movie_id}", "monitored": True,
+        "status": "released", "tags": [], "movieFileId": 10,
+        **changes,
+    }
+
+
+class SabnzbdTests(unittest.TestCase):
+    def test_full_queue_contract(self):
+        with tempfile.TemporaryDirectory() as folder:
+            key = Path(folder) / "key"
+            fixture_key = "a" * 32
+            key.write_text(fixture_key)
+            sab = app.Sabnzbd("http://sab.test", key)
+            empty = {"paused": False, "slots": [], "noofslots_total": 0}
+            cases = [
+                ({"queue": empty}, True),
+                ({"queue": {**empty, "paused": True}}, False),
+                ({"queue": {**empty, "paused_all": True}}, False),
+                ({"queue": {**empty, "slots": [{"cat": "tv"}]}}, False),
+                ({"queue": {**empty, "noofslots_total": 3}}, False),
+                ({"queue": {**empty, "noofslots_total": False}}, False),
+                ({"queue": {"paused": False, "slots": []}}, False),
+                ({"queue": {**empty, "noofslots_total": 0.0}}, False),
+                ({"queue": {**empty, "paused": "false"}}, False),
+                ({"queue": {**empty, "slots": None}}, False),
+                ({"error": "API key incorrect"}, False),
+                ({"status": False, "queue": empty}, False),
+                (None, False),
+            ]
+            with patch("app.requests.get") as get:
+                get.return_value.status_code = 200
+                for payload, ready in cases:
+                    with self.subTest(payload=payload):
+                        get.return_value.json.return_value = payload
+                        self.assertEqual(sab.wait_reason() is None, ready)
+                self.assertEqual(get.call_args.kwargs["params"],
+                                 {"mode": "queue", "output": "json", "limit": 3, "apikey": fixture_key})
+                self.assertFalse(get.call_args.kwargs["allow_redirects"])
+                get.return_value.json.side_effect = ValueError("Malformed JSON")
+                self.assertIsNotNone(sab.wait_reason())
+                get.return_value.status_code = 403
+                self.assertIn("403", sab.wait_reason())
+                get.side_effect = requests.Timeout(f"URL containing the fixture key {fixture_key}")
+                self.assertNotIn(fixture_key, sab.wait_reason())
+                get.reset_mock()
+                key.unlink()
+                self.assertIsNotNone(sab.wait_reason())
+                get.assert_not_called()
+
+
+class WorkerTests(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = Path(folder)
+        self.config = app.AppConfig("http://radarr.test", "fixture", "http://sab.test",
+                                    self.path / "key", state_dir=self.path / "database",
+                                    report_dir=self.path)
+        self.logger = Mock(spec=logging.Logger)
+        self.client = self.enterContext(patch("app.RadarrClient")).return_value
+        self.sab = self.enterContext(patch("app.Sabnzbd")).return_value
+        self.clock = self.enterContext(patch("app.time.time", return_value=1_800_000_000))
+        self.movies = {1: movie(1, title="<Movie One>"), 2: movie(2)}
+        self.client.movies.side_effect = lambda: list(self.movies.values())
+        self.client.movie.side_effect = lambda movie_id: self.movies[movie_id].copy()
+        self.client.get.return_value = [{"id": 5, "label": "ignore"}]
+        self.client.check_download_client.return_value = None
+        self.client.has_queue_item.return_value = False
+        self.client.movie_history.return_value = []
+        self.client.download_history.return_value = []
+        self.client.find_release.return_value = RELEASE
+        self.sab.wait_reason.return_value = None
+
+    def tick(self, advance=0, **changes):
+        self.clock.return_value += advance
+        app.run_once(replace(self.config, **changes), self.logger)
+
+    def rows(self):
+        db = sqlite3.connect(self.config.state_dir / "rescanarr.sqlite3")
+        db.row_factory = sqlite3.Row
+        try:
+            return db.execute("SELECT * FROM movies ORDER BY pass_id, position").fetchall()
+        finally:
+            db.close()
+
+    def test_deferral_resumes_first_even_after_radarr_updates_search_time(self):
+        self.sab.wait_reason.side_effect = [None, "SABnzbd download queue has jobs"]
+        self.tick()
+        self.client.grab.assert_not_called()
+        self.assertEqual([row["state"] for row in self.rows()], ["deferred", "pending"])
+        self.assertIn("SABnzbd download queue has jobs", (self.path / "progress.html").read_text())
+        self.movies[1]["lastSearchTime"] = datetime.now(timezone.utc).isoformat()
+        self.sab.wait_reason.side_effect = ["SABnzbd downloads are paused"]
+        self.tick(60)
+        self.client.find_release.assert_called_once_with(1)
+        self.sab.wait_reason.side_effect = None
+        self.tick(60)
+        self.assertEqual([call.args[0] for call in self.client.find_release.call_args_list], [1, 1])
+        self.client.grab.assert_called_once_with(RELEASE)
+
+    def test_fifo_survives_reopen_and_repeated_deferral(self):
+        self.sab.wait_reason.return_value = "paused"
+        self.tick()
+        with closing(ScanState(self.config.state_dir, self.config.radarr_url, self.logger)) as scan, scan.db as db:
+            # Seed multiple deferred titles in an order different from the snapshot.
+            db.execute("INSERT INTO passes (started_at) VALUES (0)")
+            db.executemany("""
+                INSERT INTO movies (pass_id, movie_id, position, title, state, changed_at, deferred_at)
+                VALUES (1, ?, ?, 'Movie', 'deferred', 0, ?)
+            """, [(1, 0, 2), (2, 1, 1)])
+        self.sab.wait_reason.side_effect = [None, "busy", None, "busy"]
+        self.tick()
+        self.tick(60)
+        self.assertEqual([call.args[0] for call in self.client.find_release.call_args_list], [2, 2])
+        self.assertEqual([row["deferred_at"] for row in self.rows()], [2, 1])
+
+    def test_no_release_observes_cooldown_and_preserves_snapshot(self):
+        self.client.find_release.return_value = None
+        self.movies[2] = movie(2, tags=[5])
+        self.movies[3] = movie(3, lastSearchTime=datetime.now(timezone.utc).isoformat())
+        self.movies[4] = movie(4, title="Z")
+        self.tick()
+        self.assertEqual([(r["movie_id"], r["state"]) for r in self.rows()],
+                         [(1, "no_upgrade"), (2, "skipped"), (4, "pending"), (3, "skipped")])
+        self.movies[5] = movie(5)
+        self.tick(59)
+        self.client.find_release.assert_called_once_with(1)
+        self.tick(1)
+        self.assertEqual([c.args[0] for c in self.client.find_release.call_args_list], [1, 4])
+
+    def test_dry_run_never_searches_or_writes_progress(self):
+        self.tick(dry_run=True)
+        self.client.find_release.assert_not_called()
+        self.client.grab.assert_not_called()
+        self.assertEqual(list(self.path.iterdir()), [])
+        self.client.find_release.return_value = None
+        self.tick()
+        before = (self.config.state_dir / "rescanarr.sqlite3").read_bytes()
+        self.tick(60, dry_run=True)
+        self.assertEqual((self.config.state_dir / "rescanarr.sqlite3").read_bytes(), before)
+        self.client.find_release.assert_called_once_with(1)
+
+    def test_lost_acknowledgment_holds_then_accepts_matching_import(self):
+        def lose_response(_release):
+            row = self.rows()[0]
+            self.assertEqual(row["state"], "submitting")
+            self.assertNotEqual(row["posting"], RELEASE["guid"])
+            raise requests.Timeout("POST response lost")
+
+        self.client.grab.side_effect = lose_response
+        self.tick()
+        self.tick(60)
+        self.assertEqual(self.rows()[0]["state"], "submitting")
+        self.client.grab.assert_called_once()
+        self.sab.wait_reason.return_value = "busy"
+        self.client.movie_history.return_value = [
+            {"id": 2, "eventType": "grabbed", "downloadId": "SAB_1",
+             "data": {"guid": "posting", "indexerId": "8"}},
+        ]
+        self.tick(60)
+        self.assertEqual(self.rows()[0]["state"], "grab_confirmed")
+        self.client.download_history.return_value = [
+            {"id": 3, "eventType": "downloadFolderImported", "downloadId": "SAB_1", "movieId": 1},
+        ]
+        self.tick(60)
+        self.assertEqual(self.rows()[0]["state"], "imported")
+        self.client.grab.assert_called_once()
+        report = (self.path / "progress.html").read_text()
+        self.assertIn("&lt;Movie One&gt;", report)
+        self.assertIn("Radarr confirmed the import for this movie", report)
+
+    def test_other_movie_import_is_a_failure_even_after_an_ambiguous_response(self):
+        self.tick()
+        self.sab.wait_reason.return_value = "busy"
+        self.tick(app.RECEIPT_TIMEOUT)
+        self.assertEqual(self.rows()[0]["state"], "submission_unknown")
+        self.client.movie_history.return_value = [
+            {"id": 2, "eventType": "grabbed", "downloadId": "SAB_1",
+             "data": {"guid": "posting", "indexerId": 8}},
+        ]
+        self.client.download_history.return_value = [
+            {"id": 3, "eventType": "downloadFolderImported", "downloadId": "SAB_1", "movieId": 2},
+        ]
+        self.tick(60)
+        self.assertEqual(self.rows()[0]["state"], "imported_elsewhere")
+        self.client.grab.assert_called_once()
+
+    def test_unconfirmed_submission_cannot_be_repeated_in_a_later_pass(self):
+        self.tick()
+        self.client.find_release.return_value = None
+        self.tick(app.RECEIPT_TIMEOUT)
+        self.assertEqual([row["state"] for row in self.rows()], ["submission_unknown", "no_upgrade"])
+        self.movies[2]["lastSearchTime"] = datetime.now(timezone.utc).isoformat()
+        self.movies[3] = movie(3)
+        self.tick(3600)
+        later = {row["movie_id"]: row for row in self.rows() if row["pass_id"] == 2}
+        self.assertEqual(later[1]["state"], "skipped")
+        self.assertIn("earlier submission", later[1]["detail"])
+        self.assertEqual(later[3]["state"], "no_upgrade")
+        self.client.grab.assert_called_once()
+
+    def test_radarr_duplicate_or_file_change_prevents_submission(self):
+        self.client.has_queue_item.side_effect = [False, True]
+        self.tick()
+        self.client.grab.assert_not_called()
+        self.assertIn("entered the Radarr queue", self.rows()[0]["detail"])
+        self.client.has_queue_item.side_effect = None
+        self.client.movie.side_effect = [movie(), movie(movieFileId=11)]
+        self.tick(60)
+        self.client.grab.assert_not_called()
+        self.assertIn("changed during the search", self.rows()[0]["detail"])
+
+    def test_radarr_read_errors_are_visible_and_other_movies_can_proceed(self):
+        self.client.find_release.side_effect = [requests.Timeout()] * 3 + [None]
+        self.tick()
+        for _ in range(3):
+            self.tick(60)
+        self.assertEqual([row["state"] for row in self.rows()], ["search_error", "no_upgrade"])
+        self.client.grab.assert_not_called()
+
+
+class RadarrContractTests(unittest.TestCase):
+    def test_only_grabs_an_approved_same_movie_result_without_an_override(self):
+        client = app.RadarrClient("http://radarr.test", "fixture")
+        choices = [
+            {**RELEASE, "approved": False},
+            {**RELEASE, "mappedMovieId": 2},
+            {**RELEASE, "temporarilyRejected": True},
+            {**RELEASE, "protocol": "torrent"},
+            RELEASE,
+        ]
+        with patch.object(client, "request", side_effect=[choices, {"guid": "posting"}]) as request:
+            client.grab(client.find_release(1))
+        self.assertEqual(request.call_args_list[0].args, ("GET", "release"))
+        self.assertEqual(request.call_args_list[0].kwargs, {"params": {"movieId": 1}})
+        self.assertEqual(request.call_args_list[1].args, ("POST", "release"))
+        self.assertEqual(request.call_args_list[1].kwargs, {"json": {"guid": "posting", "indexerId": 8}})
+
+
+class ConfigAndScheduleTests(unittest.TestCase):
+    def test_config_example_and_legacy_settings(self):
+        sample = Path(__file__).resolve().parents[1] / "config.yaml"
+        config = app.load_config(sample)
+        self.assertTrue(config.dry_run)
+        self.assertEqual(config.sabnzbd_url, "http://sabnzbd:8080")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.yaml"
+            raw = yaml.safe_load(sample.read_text())
+            raw.update(cron="invalid legacy value", count=-1, max_queue_items=-1)
+            path.write_text(yaml.safe_dump(raw))
+            with patch.dict("os.environ", {}, clear=True):
+                config = app.load_config(path)
+                self.assertEqual(config.state_dir, path.parent / "database")
+                self.assertEqual(config.report_dir, path.parent)
+                self.assertEqual(app.get_poll_interval(config), 60)
+            raw.pop("sabnzbd_api_key_file")
+            path.write_text(yaml.safe_dump(raw))
+            with self.assertRaisesRegex(ValueError, "SABNZBD_API_KEY_FILE"):
+                app.load_config(path)
+
+    def test_scheduler_polls_and_reloads_while_retaining_the_cron_interface(self):
+        from types import SimpleNamespace
+
+        logger = Mock()
+        first, changed = {"dry_run": True}, {"dry_run": False}
+        worker = SimpleNamespace(
+            CONFIG_PATH=Path("fixture.yaml"), setup_logging=Mock(return_value=(logger, "log")),
+            load_config=Mock(side_effect=[first, first, changed]), get_poll_interval=Mock(return_value=60),
+            start_web_server=Mock(),
+        )
+        worker.run_once = Mock()
+        clock = iter([0, 60, 60, 120])
+        with (
+            patch.object(scheduler, "shutdown_requested", False),
+            patch.object(scheduler, "load_app", return_value=worker),
+            patch.object(scheduler, "parse_args", return_value=SimpleNamespace(
+                app_module="app", config_path=None)),
+            patch.object(scheduler.signal, "signal"),
+            patch.object(scheduler.time, "monotonic", side_effect=lambda: next(clock)),
+        ):
+            def tick(config, _logger):
+                if config == changed:
+                    scheduler.shutdown_requested = True
+
+            worker.run_once.side_effect = tick
+            self.assertEqual(scheduler.main(), 0)
+        self.assertEqual([call.args[0] for call in worker.run_once.call_args_list], [first, changed])
+        worker.start_web_server.assert_called_once_with(first, logger)
+        self.assertEqual(scheduler.get_cron_schedule(SimpleNamespace(), {"cron": "0 * * * *"}),
+                         "0 * * * *")

@@ -5,14 +5,37 @@ services:
     restart: unless-stopped
 
     environment:
-      PUID: "1000"
-      PGID: "1000"
-      TZ: "America/New_York"
+      PUID: "${PUID:-1000}"
+      PGID: "${PGID:-1000}"
+      TZ: "${TZ:-America/New_York}"
+      RADARR_URL: "http://radarr:7878"
+      RADARR_API_KEY: "${RADARR_API_KEY:?Set RADARR_API_KEY in .env}"
+      SABNZBD_URL: "http://sabnzbd:8080"
+      SABNZBD_API_KEY: "${SABNZBD_API_KEY:?Set SABNZBD_API_KEY in .env}"
+      # Set these only if the dashboard links should use different URLs.
+      # RADARR_WEB_URL: "https://radarr.example.com"
+      # SABNZBD_WEB_URL: "https://sabnzbd.example.com"
+      RESCANARR_IGNORE_TAG_NAME: "ignore"
+      RESCANARR_MINIMUM_AGE_DAYS: "14"
+      RESCANARR_SEARCH_COOLDOWN_DAYS: "30"
+      RESCANARR_DRY_RUN: "true"
+      RESCANARR_REQUEST_TIMEOUT: "60"
 
     volumes:
-      - ./config:/config
+      - "${APPDATA_DIR:-/mnt/disk.appdata}/rescanarr:/config"
+
+    ports:
+      - "9898:9898"
+
+    networks:
+      - media_apps
 
     logging:
       driver: json-file
       options:
         max-size: "5m"
+
+networks:
+  media_apps:
+    external: true
+    name: "${MEDIA_NETWORK:-media_apps_default}"

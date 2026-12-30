@@ -17,6 +17,12 @@ Desktop.ini
 .env
 .env.*
 !.env.example
+/config/
+/secrets/
+rescanarr.sqlite3*
+rescanarr.lock
+/progress.html
+/progress.html.tmp
 
 # Python
 __pycache__/
