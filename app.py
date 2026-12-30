@@ -505,7 +505,12 @@ def process_movie(config, client, sab, scan, item):
     scan.begin_search(item, POLL_SECONDS)
     scan.status("Searching Radarr")
     publish_progress(config, sab, **scan.report_data())
-    release = client.find_release(movie_id)
+    try:
+        release = client.find_release(movie_id)
+    except API_ERRORS as error:
+        scan.record_recent_search(movie, f"Search failed ({type(error).__name__})")
+        raise
+    scan.record_recent_search(movie, "Suitable release found" if release is not None else "No suitable upgrade")
     if release is None:
         scan.mark(item, "no_upgrade", "Radarr returned no suitable release")
         return
@@ -574,22 +579,23 @@ def run_once(config: AppConfig, logger: logging.Logger) -> None:
         reason = sab.poll()
         movies = preview_library(config, client, logger)
         library_size = len(movies) if movies is not None else None
+        item, searches = ScanState.preview(config.state_dir, config.radarr_url)
         if reason:
             logger.info("[DRY RUN] Waiting | %s", reason)
-            publish_progress(config, sab, status=reason, library_size=library_size)
+            publish_progress(config, sab, status=reason, library_size=library_size, searches=searches)
             return
-        item = ScanState.preview(config.state_dir, config.radarr_url)
         if item is None and movies is not None:
             item = next(((movie_id, title, slug) for movie_id, title, reason, slug in movies
                          if reason is None), None)
         if item:
             logger.info("[DRY RUN] Would search movie %s | %s", *item[:2])
             publish_progress(config, sab, status="Would search the next movie",
-                             next_movie={"title": item[1], "title_slug": item[2]}, library_size=library_size)
+                             next_movie={"title": item[1], "title_slug": item[2]}, library_size=library_size,
+                             searches=searches)
         else:
             status = "Radarr library unavailable" if movies is None else "No eligible movie"
             logger.info("[DRY RUN] %s", status)
-            publish_progress(config, sab, status=status, library_size=library_size)
+            publish_progress(config, sab, status=status, library_size=library_size, searches=searches)
         return
 
     config.state_dir.mkdir(parents=True, exist_ok=True)

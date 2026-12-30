@@ -247,7 +247,21 @@ class WorkerTests(unittest.TestCase):
         before = (self.config.state_dir / "rescanarr.sqlite3").read_bytes()
         self.tick(60, dry_run=True)
         self.assertEqual((self.config.state_dir / "rescanarr.sqlite3").read_bytes(), before)
+        self.assertIn("No suitable upgrade", app.DASHBOARD.page.decode())
         self.client.find_release.assert_called_once_with(1)
+
+    def test_recent_searches_keep_ten_distinct_movies_and_update_retry(self):
+        self.sab.wait_reason.return_value = "Busy"
+        self.tick()
+        with closing(ScanState(self.config.state_dir, self.config.radarr_url, self.logger)) as scan:
+            for movie_id in range(1, 12):
+                self.clock.return_value += 60
+                scan.record_recent_search(movie(movie_id), "No suitable upgrade")
+            self.clock.return_value += 60
+            scan.record_recent_search(movie(11), "Suitable release found")
+            results = scan.report_data()["searches"]
+        self.assertEqual([row["movie_id"] for row in results], list(range(11, 1, -1)))
+        self.assertEqual(results[0]["result"], "Suitable release found")
 
     def test_lost_acknowledgment_holds_then_accepts_matching_import(self):
         def lose_response(_release):

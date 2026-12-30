@@ -51,7 +51,10 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
             QueueJob("<script>alert(1)</script>", "tv", "Downloading", "68", "0:03:00"),
         ))
         dashboard.publish(self.config, queue, "Waiting for SABnzbd",
-                          next_movie={"title": "The Game", "title_slug": "2649"})
+                          next_movie={"title": "The Game", "title_slug": "2649"}, searches=[
+                              {"title": "Earlier <movie>", "year": 2026, "title_slug": "11",
+                               "result": "No suitable upgrade", "searched_at": 1799999900},
+                          ])
         html = dashboard.page.decode()
         self.assertIn("Showing 1 of 4 jobs", html)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
@@ -59,6 +62,10 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
         self.assertIn("https://radarr.example/radarr/activity/queue", html)
         self.assertIn("https://sab.example/sab", html)
         self.assertIn("<h2>Rescanarr recent imports</h2>", html)
+        self.assertIn("<h2>Rescanarr last 10 searches</h2>", html)
+        self.assertIn("Earlier &lt;movie&gt; (2026)", html)
+        self.assertIn("https://radarr.example/radarr/movie/11", html)
+        self.assertIn("No suitable upgrade", html)
         self.assertIn("<h2>Rescanarr downloads</h2>", html)
         self.assertIn("<h2>Rescanarr needs attention</h2>", html)
         self.assertIn('<section class="surface pass pass-summary">', html)
@@ -147,18 +154,21 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                 );
                 INSERT INTO worker VALUES (1, 'http://radarr:7878', 1720, 1900, 'Waiting');
                 CREATE TABLE movies (
-                    movie_id INTEGER, pass_id INTEGER, title TEXT, state TEXT
+                    movie_id INTEGER, pass_id INTEGER, title TEXT, state TEXT, changed_at INTEGER
                 );
-                INSERT INTO movies VALUES (1, 1, 'A finished movie', 'imported');
+                INSERT INTO movies VALUES (1, 1, 'A finished movie', 'imported', 1200);
+                INSERT INTO movies VALUES (2, 1, 'No upgrade found', 'no_upgrade', 1300);
             """)
         finally:
             db.close()
         scan = ScanState(directory, self.config.radarr_url, logging.getLogger("test"))
         self.addCleanup(scan.close)
         scan.remember_title_slug({"id": 1, "titleSlug": "2649"})
-        record = scan.db.execute("SELECT title, state, title_slug FROM movies").fetchone()
+        record = scan.db.execute("SELECT title, state, title_slug FROM movies WHERE movie_id = 1").fetchone()
         self.assertEqual(tuple(record), ("A finished movie", "imported", "2649"))
         with scan.db:
             scan.remember_library_size(1200, 1800)
         worker = scan.db.execute("SELECT next_pass_at, library_size, library_checked_at FROM worker").fetchone()
         self.assertEqual(tuple(worker), (1900, 1200, 1800))
+        self.assertEqual([tuple(row) for row in scan.db.execute("SELECT movie_id, searched_at FROM recent_searches")],
+                         [(2, 1300)])

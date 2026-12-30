@@ -15,6 +15,11 @@ SEARCH_ORDER = """
     ORDER BY deferred_at IS NULL, deferred_at, position
     LIMIT 1
 """
+RECENT_SEARCH_ORDER = "ORDER BY searched_at DESC, movie_id DESC LIMIT 10"
+
+
+def recent_searches(db):
+    return db.execute("SELECT * FROM recent_searches " + RECENT_SEARCH_ORDER).fetchall()
 
 
 def posting_key(guid):
@@ -61,6 +66,14 @@ class ScanState:
                     PRIMARY KEY (pass_id, movie_id)
                 );
                 CREATE INDEX IF NOT EXISTS movies_by_state ON movies (state);
+                CREATE TABLE IF NOT EXISTS recent_searches (
+                    movie_id INTEGER PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    title_slug TEXT,
+                    year INTEGER,
+                    searched_at INTEGER NOT NULL,
+                    result TEXT NOT NULL
+                );
             """)
             with self.db:
                 columns = {column[1] for column in self.db.execute("PRAGMA table_info(movies)")}
@@ -76,6 +89,18 @@ class ScanState:
             if saved != radarr_url:
                 self.logger.error("Saved scan belongs to a different Radarr URL. Check the Radarr URL for this config mount.")
                 raise ValueError("Saved scan belongs to a different Radarr URL")
+            with self.db:
+                if not self.db.execute("SELECT 1 FROM recent_searches LIMIT 1").fetchone():
+                    # Legacy no-upgrade rows record when the release lookup finished.
+                    self.db.execute("""
+                        INSERT INTO recent_searches (movie_id, title, title_slug, searched_at, result)
+                        SELECT movie_id, title, title_slug, changed_at, 'No suitable upgrade'
+                        FROM (
+                            SELECT movie_id, title, title_slug, changed_at,
+                                row_number() OVER (PARTITION BY movie_id ORDER BY changed_at DESC, pass_id DESC) AS rank
+                            FROM movies WHERE state = 'no_upgrade'
+                        ) WHERE rank = 1 ORDER BY changed_at DESC, movie_id DESC LIMIT 10
+                    """)
         except Exception:
             self.db.close()
             raise
@@ -87,18 +112,21 @@ class ScanState:
     def preview(directory, radarr_url):
         path = directory / "rescanarr.sqlite3"
         if not path.is_file():
-            return None
+            return None, []
         try:
             with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                db.row_factory = sqlite3.Row
                 saved = db.execute("SELECT radarr_url FROM worker").fetchone()
                 if saved and saved[0] == radarr_url:
                     columns = {column[1] for column in db.execute("PRAGMA table_info(movies)")}
                     slug = "title_slug" if "title_slug" in columns else "NULL"
-                    return db.execute(f"SELECT movie_id, title, {slug} FROM movies " + SEARCH_ORDER).fetchone()
+                    item = db.execute(f"SELECT movie_id, title, {slug} FROM movies " + SEARCH_ORDER).fetchone()
+                    has_history = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'recent_searches'").fetchone()
+                    return item, recent_searches(db) if has_history else []
         except sqlite3.OperationalError as error:
             if "no such table" not in str(error):
                 raise
-        return None
+        return None, []
 
     def next_movie(self):
         return self.db.execute("SELECT * FROM movies " + SEARCH_ORDER).fetchone()
@@ -222,6 +250,20 @@ class ScanState:
             self.set_cooldown(interval)
         self.logger.info("Searching movie %d | %s", item["movie_id"], item["title"])
 
+    def record_recent_search(self, movie, result):
+        with self.db:
+            self.db.execute("""
+                INSERT INTO recent_searches (movie_id, title, title_slug, year, searched_at, result)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(movie_id) DO UPDATE SET title = excluded.title, title_slug = excluded.title_slug,
+                    year = excluded.year, searched_at = excluded.searched_at, result = excluded.result
+            """, (movie["id"], movie.get("title") or "Unknown movie", movie.get("titleSlug"), movie.get("year"),
+                  int(time.time()), result))
+            self.db.execute("""
+                DELETE FROM recent_searches WHERE movie_id NOT IN (
+                    SELECT movie_id FROM recent_searches
+            """ + RECENT_SEARCH_ORDER + ")")
+
     def set_cooldown(self, interval):
         self.db.execute("UPDATE worker SET next_search_at = ?", (int(time.time()) + interval,))
 
@@ -272,7 +314,8 @@ class ScanState:
             ORDER BY changed_at DESC, pass_id DESC LIMIT 30
         """).fetchall()
         return dict(status=worker["status"], library_size=worker["library_size"], latest=latest,
-                    counts=counts, attention=attention, imports=imports, next_movie=self.next_movie())
+                    counts=counts, attention=attention, imports=imports, next_movie=self.next_movie(),
+                    searches=recent_searches(self.db))
 
     def remember_title_slug(self, movie):
         if movie and (slug := movie.get("titleSlug")):

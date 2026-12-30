@@ -58,8 +58,8 @@ def link(url, label):
     return f'<a href="{escape(url, quote=True)}" target="_blank" rel="noopener noreferrer">{escape(label)} <span aria-hidden="true">↗</span></a>'
 
 
-def movie_link(row, radarr_url):
-    title = row["title"]
+def movie_link(row, radarr_url, title=None):
+    title = row["title"] if title is None else title
     if slug := row["title_slug"]:
         return link(f"{radarr_url}/movie/{quote(str(slug), safe='')}", title)
     return escape(title)
@@ -77,6 +77,19 @@ def outcome_list(rows, radarr_url, fallback):
         </li>""")
     if not items:
         return f'<p class="empty">{escape(fallback)}</p>'
+    return '<ul class="outcome-list">' + "".join(items) + "</ul>"
+
+
+def search_list(rows, radarr_url):
+    items = []
+    for row in rows:
+        title = f'{row["title"]} ({row["year"]})' if row["year"] else row["title"]
+        items.append(f"""<li>
+          <div><strong>{movie_link(row, radarr_url, title)}</strong><p>{escape(row["result"])}</p></div>
+          <time>{timestamp(row["searched_at"])}</time>
+        </li>""")
+    if not items:
+        return '<p class="empty">No searches recorded yet.</p>'
     return '<ul class="outcome-list">' + "".join(items) + "</ul>"
 
 
@@ -179,7 +192,7 @@ class Dashboard:
         self.queue_url = None
 
     def publish(self, config, queue, status, latest=None, counts=None, attention=(), imports=(), next_movie=None,
-                post_processing=None, library_size=None):
+                post_processing=None, library_size=None, searches=()):
         counts = counts or {}
         if not isinstance(queue, QueueSnapshot):
             queue = None
@@ -233,6 +246,7 @@ class Dashboard:
     </section>
   </div>
   <section class="surface outcomes"><h2>Rescanarr needs attention</h2>{outcome_list((row for row in attention if row["state"] in REVIEW), radarr, "No failures or unresolved movies.")}</section>
+  <section class="surface outcomes"><h2>Rescanarr last 10 searches</h2>{search_list(searches, radarr)}</section>
   <section class="surface outcomes"><h2>Rescanarr downloads</h2>{outcome_list((row for row in attention if row["state"] in TRACKING), radarr, "No grabs awaiting confirmation or import.")}</section>
   <section class="surface outcomes imports"><h2>Rescanarr recent imports</h2>{outcome_list(imports, radarr, "No confirmed imports yet.")}</section>
 </div>

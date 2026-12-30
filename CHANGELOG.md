@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.7 (2026-12-30)
+
+- Show the last 10 movies Rescanarr searched, including lookups that found no suitable upgrade.
+- Place each pass total directly below its label so adjacent counts are easier to distinguish.
+
 ## 0.3.6 (2026-12-30)
 
 - Stack the pass and SABnzbd queues at full width in normal mode and keep the first-snapshot waiting state compact.
