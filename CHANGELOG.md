@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 (2026-12-30)
 
 - Show queued and active SABnzbd post-processing jobs alongside the download queue.
 
