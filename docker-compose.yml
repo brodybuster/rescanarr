@@ -1,6 +1,6 @@
 services:
   rescanarr:
-    image: "${RESCANARR_IMAGE:?Set RESCANARR_IMAGE to a unified image tag}"
+    image: "${RESCANARR_IMAGE:?Set RESCANARR_IMAGE to a Rescanarr image tag}"
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -41,4 +41,4 @@ services:
 networks:
   media_apps:
     external: true
-    name: "${MEDIA_NETWORK:-media_apps_default}"
+    name: "${MEDIA_NETWORK:?Set MEDIA_NETWORK to your shared Docker network}"

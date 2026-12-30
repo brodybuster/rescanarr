@@ -11,8 +11,7 @@ destinations or force-push.
 ## Owners and constraints
 Keep root Python modules and Docker packaging. [README.md](README.md) owns modes,
 environment configuration and development checks. [docs/recovery.md](docs/recovery.md)
-owns recovery policy and operator commands. [docs/migration.md](docs/migration.md)
-owns cutover and rollback. [docs/diagnostics.md](docs/diagnostics.md) and its JSON
+owns recovery policy and operator commands. [docs/diagnostics.md](docs/diagnostics.md) and its JSON
 schema own the diagnostics contract. The Compose file is the deployment example.
 Preserve the generic scheduler interface across consumers without editing other
 repositories. Mock Radarr and SABnzbd in tests and keep validation offline.
@@ -22,8 +21,8 @@ Keep user-visible changes in the Unreleased changelog until versioned. Update th
 contract coverage table in README with affected tests. Run the README checks on
 Python 3.11 with requirements installed. Validate Compose with
 `docker compose config --quiet` and fictitious keys. For container changes run
-`python3 tests/docker_smoke.py` on a host with Docker Engine. Migration verification
-uses a read-only backup and temporary destination appdata. Report any unavailable
+`python3 tests/docker_smoke.py` on a host with Docker Engine. Keep individual deployment
+runbooks and private operational records outside the repository. Report any unavailable
 verification and preserve pre-publication approval boundaries.
 
 ## Release

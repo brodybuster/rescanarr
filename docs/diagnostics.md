@@ -25,7 +25,8 @@ The read-only HTTP API is available on the dashboard server. Methods are `GET` a
 ```sh
 curl --fail --silent --show-error 'http://localhost:9898/api/v1/passes?mode=recovery'
 curl --fail --silent --show-error 'http://localhost:9898/api/v1/unsuccessful?mode=recovery&pass_id=1&download=1' -o recovery-review.json
-curl --fail --silent --show-error 'http://localhost:9898/api/v1/movies/1555/attempts?mode=recovery&pass_id=1'
+movie_id=123 # Replace with the Radarr movie ID you want to inspect.
+curl --fail --silent --show-error "http://localhost:9898/api/v1/movies/${movie_id}/attempts?mode=recovery&pass_id=1"
 ```
 
 The [version 1 JSON Schema](diagnostic-report-v1.schema.json) describes the envelope and the core pass, movie, search and attempt fields. Timestamps with `_at` are Unix seconds except the historical ISO strings `snapshotted_at` and `checked_at`. A pass summary may include recovery’s saved `next_at`, `reconciliation_at` and `completed_at` values. “Processed” counts movies that are no longer awaiting a search, including submitted work that has yet to import. “Outstanding” tracks those active downloads separately.
@@ -36,7 +37,7 @@ The attempt `state`, `detail`, `download_id`, `imported_movie_id` and movie `imp
 
 ## Analyze offline
 
-- Export an unsuccessful pass to ChatGPT or Codex to group no-result and no-eligible cases by candidate rejection reason. Keep zero-result searches separate from quality, language, edition, score and Radarr policy rejections. For historical Scanner rows, use `diagnostics_availability` and `unavailable`. A legacy “No eligible candidate returned” record does not explain which comparison rejected it.
+- Export an unsuccessful pass to ChatGPT or Codex to group no-result and no-eligible cases by candidate rejection reason. Keep zero-result searches separate from quality, language, edition, score and Radarr policy rejections. Use `diagnostics_availability` and `unavailable` to identify missing evidence. A “No eligible candidate returned” outcome by itself does not explain which comparison rejected it.
 - For download analysis, group attempt classifications by indexer and posting history. Review only attempts with a saved receipt when comparing actual download failures. Follow the individual history for missing NZBs, unavailable articles, unpack failures, unconfirmed imports and wrong destinations.
 - Review `native_retry_history` before considering an action on a recovery movie. A successful independent later Radarr import can resolve a movie while its earlier failed attempt remains in the report.
 

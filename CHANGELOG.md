@@ -1,10 +1,9 @@
 # Changelog
 
-## 1.0.0 (release pending)
+## 1.0.0 (2026-12-30)
 
 - Add finite recovery alongside continuous upgrade scanning, with a shared download ledger and cross-mode import reconciliation.
 - Add environment-only mode and execution settings. New installations start in upgrade preview.
-- Import the standalone Scanner’s SQLite history into fresh unified appdata and reconstruct original-filename NFOs.
 - Add recovery progress, historical passes, attempt history, diagnostic JSON and read-only API endpoints to the dashboard.
 - Check recent Radarr grab receipts before submitting, including receipts that appear before the queue. Keep older ambiguous attempts in review without holding a later recovery pass open.
 - Rebuild outcome notes from committed progress and remove stale notes when a movie is explicitly requeued.
