@@ -142,9 +142,10 @@ def post_processing_panel(snapshot):
 
 
 def pass_panel(latest, counts, dry_run):
+    if dry_run:
+        return '<h2>Dry-run preview</h2><p class="empty">No searches or grabs are submitted.</p>'
     if not latest:
-        message = "Previewing selection. No searches or grabs are submitted." if dry_run else "Waiting for the first library snapshot."
-        return f'<h2>Current pass</h2><p class="empty">{message}</p>'
+        return '<h2>Current pass</h2><p class="empty">Waiting for the first library snapshot.</p>'
     skipped = counts.get("skipped", 0)
     eligible = sum(counts.values()) - skipped
     pending = counts.get("pending", 0) + counts.get("deferred", 0)
@@ -192,6 +193,7 @@ class Dashboard:
         next_title = movie_link(next_movie, radarr) if next_movie else "None"
         movie_label = "Current movie" if status == "Searching Radarr" else "Next movie"
         mode = "Dry run" if config.dry_run else "Upgrade worker"
+        overview = "overview preview" if config.dry_run else "overview"
         pass_time = f'Upgrade pass {latest["id"]} · Started {timestamp(latest["started_at"])}' if latest else mode
         if queue:
             check_time = f'<time data-checked="{queue.checked_at}">{timestamp(queue.checked_at)}</time>'
@@ -222,7 +224,7 @@ class Dashboard:
     <div class="worker-message"><strong>{escape(status)}</strong><p>{movie_label} {next_title}</p></div>
     <div class="worker-time"><span>Last checked</span><strong>{check_time}</strong><span id="rescanarr-stale" hidden>Update overdue</span></div>
   </section>
-  <div class="overview">
+  <div class="{overview}">
     <section class="surface pass">{pass_panel(latest, counts, config.dry_run)}</section>
     <section class="surface queue">
       {queue_panel(queue, self.last_good_queue, sab)}

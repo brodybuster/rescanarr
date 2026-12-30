@@ -62,7 +62,7 @@ The dashboard gives long SABnzbd filenames more room on wide screens and wraps t
 
 The HTTP listener serves only the progress page. It does not serve files from the config directory or make requests on behalf of the browser. The page reloads every minute. A standalone deployment can set `RESCANARR_WEB_PORT=0` to turn off the HTTP listener and keep the HTML file.
 
-Run one grab-enabled scanner at a time. For a side-by-side test, leave Library Scan active and set `RESCANARR_DRY_RUN: "true"` in Compose. The dashboard shows the dry-run preview in memory, and the existing database and report file remain available on disk. Before switching grab-enabled scanners, stop the current one and let its submitted Radarr work settle.
+Run one grab-enabled scanner at a time. For a side-by-side test, leave Library Scan active and set `RESCANARR_DRY_RUN: "true"` in Compose. The dashboard shows a dry-run preview above the SABnzbd queues. The preview is held in memory and does not create a database or write a report file. Before switching grab-enabled scanners, stop the current one and let its submitted Radarr work settle.
 
 For rollback, stop the worker, review any unconfirmed submission in the report and Radarr, then restore the previous image and its configuration. Retain the appdata mount and Radarr database so the worker’s records and Radarr search timestamps survive.
 

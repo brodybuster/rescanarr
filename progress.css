@@ -51,6 +51,9 @@
   #rescanarr-progress .overview { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px; }
   #rescanarr-progress .overview .pass { flex: 1 1 16rem; }
   #rescanarr-progress .overview .queue { flex: 2 1 max-content; max-width: 100%; }
+  #rescanarr-progress .overview.preview { display: grid; grid-template-columns: minmax(0,1fr); }
+  #rescanarr-progress .overview.preview .pass { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; padding-block: 10px; }
+  #rescanarr-progress .overview.preview .pass .empty { margin: 0; }
   #rescanarr-progress .surface { min-width: 0; background: var(--rp-surface); border: 1px solid var(--rp-line); border-radius: 11px; padding: 15px 17px; }
   #rescanarr-progress h2 { font-size: 16px; font-weight: 710; letter-spacing: -.025em; }
   #rescanarr-progress .section-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; }

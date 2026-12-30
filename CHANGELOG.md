@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.4 (2026-12-30)
+
+- Display a compact dry-run preview above the full-width SABnzbd queue instead of an empty pass card beside it.
+
 ## 0.3.3 (2026-12-30)
 
 - Label the dashboard’s import, download, and attention sections as Rescanarr activity.
