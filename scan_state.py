@@ -33,6 +33,8 @@ class ScanState:
                     radarr_url TEXT NOT NULL,
                     next_search_at INTEGER NOT NULL DEFAULT 0,
                     next_pass_at INTEGER NOT NULL DEFAULT 0,
+                    library_size INTEGER,
+                    library_checked_at INTEGER,
                     status TEXT NOT NULL DEFAULT 'Waiting for the first scan'
                 );
                 CREATE TABLE IF NOT EXISTS passes (
@@ -64,6 +66,10 @@ class ScanState:
                 columns = {column[1] for column in self.db.execute("PRAGMA table_info(movies)")}
                 if "title_slug" not in columns:
                     self.db.execute("ALTER TABLE movies ADD COLUMN title_slug TEXT")
+                worker_columns = {column[1] for column in self.db.execute("PRAGMA table_info(worker)")}
+                for column in ("library_size", "library_checked_at"):
+                    if column not in worker_columns:
+                        self.db.execute(f"ALTER TABLE worker ADD COLUMN {column} INTEGER")
                 self.db.execute("INSERT OR IGNORE INTO worker (id, radarr_url) VALUES (1, ?)",
                                 (radarr_url,))
             saved = self.db.execute("SELECT radarr_url FROM worker").fetchone()[0]
@@ -110,11 +116,35 @@ class ScanState:
     def search_due(self):
         return self.db.execute("SELECT next_search_at FROM worker").fetchone()[0] <= time.time()
 
-    def can_start_pass(self):
+    def library_check_due(self):
         next_at = self.db.execute("SELECT next_pass_at FROM worker").fetchone()[0]
-        return next_at <= time.time() and not self.db.execute("""
-            SELECT 1 FROM movies WHERE state = 'grab_confirmed' LIMIT 1
+        return next_at <= time.time()
+
+    def library_size_check_due(self):
+        last_check = self.db.execute("SELECT library_checked_at FROM worker").fetchone()[0]
+        return last_check is None or last_check + PASS_RECHECK_SECONDS <= time.time()
+
+    def remember_library_size(self, size, checked_at):
+        self.db.execute("UPDATE worker SET library_size = ?, library_checked_at = ?", (size, checked_at))
+
+    def active_pass_id(self):
+        row = self.db.execute("""
+            SELECT pass_id FROM movies
+            WHERE pass_id = (SELECT max(id) FROM passes)
+              AND state IN ('pending', 'deferred', 'submitting', 'grab_confirmed')
+            LIMIT 1
         """).fetchone()
+        return row[0] if row else None
+
+    def schedule_library_check(self, now):
+        self.db.execute("UPDATE worker SET next_pass_at = ?", (now + PASS_RECHECK_SECONDS,))
+
+    def insert_movies(self, pass_id, rows, now):
+        self.db.executemany("""
+            INSERT INTO movies (pass_id, movie_id, position, title, title_slug, state, detail, changed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, ((pass_id, movie_id, position, title, slug, "skipped" if reason else "pending",
+               reason or "", now) for movie_id, position, title, slug, reason in rows))
 
     def snapshot(self, movies):
         now = int(time.time())
@@ -128,17 +158,31 @@ class ScanState:
             self.db.executemany("UPDATE movies SET title_slug = ? WHERE movie_id = ? AND title_slug IS NULL",
                                 ((slug, movie_id) for movie_id, _, _, slug, _ in rows if slug))
             # Keep the latest useful pass on screen while the library cools down.
-            self.db.execute("UPDATE worker SET next_pass_at = ?", (now + PASS_RECHECK_SECONDS,))
+            self.remember_library_size(len(movies), now)
+            self.schedule_library_check(now)
             if all(row[-1] for row in rows) and self.db.execute("SELECT 1 FROM passes").fetchone():
                 return
             pass_id = self.db.execute("INSERT INTO passes (started_at) VALUES (?)", (now,)).lastrowid
-            self.db.executemany("""
-                INSERT INTO movies (pass_id, movie_id, position, title, title_slug, state, detail, changed_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """, ((pass_id, movie_id, position, title, slug, "skipped" if reason else "pending",
-                   reason or "", now) for movie_id, position, title, slug, reason in rows))
+            self.insert_movies(pass_id, rows, now)
         self.logger.info("Library pass %d | %d movie(s), %d eligible",
                          pass_id, len(rows), sum(reason is None for *_, reason in rows))
+
+    def append_new_movies(self, pass_id, movies):
+        now = int(time.time())
+        current = self.db.execute("SELECT movie_id, position FROM movies WHERE pass_id = ?", (pass_id,)).fetchall()
+        excluded = {item["movie_id"] for item in current}
+        excluded.update(item["movie_id"] for item in self.outstanding())
+        next_position = max((item["position"] for item in current), default=-1) + 1
+        eligible = [(movie_id, title, slug) for movie_id, title, reason, slug in movies
+                    if reason is None and movie_id not in excluded]
+        rows = [(movie_id, position, title, slug, None)
+                for position, (movie_id, title, slug) in enumerate(eligible, next_position)]
+        with self.db:
+            self.insert_movies(pass_id, rows, now)
+            self.remember_library_size(len(movies), now)
+            self.schedule_library_check(now)
+        if rows:
+            self.logger.info("Library pass %d | Appended %d newly eligible movie(s)", pass_id, len(rows))
 
     def current_status(self):
         return self.db.execute("SELECT status FROM worker").fetchone()[0]
@@ -211,7 +255,7 @@ class ScanState:
             self.mark(item, "submitting", "Grab recorded before submission")
 
     def report_data(self):
-        status = self.current_status()
+        worker = self.db.execute("SELECT status, library_size FROM worker").fetchone()
         latest = self.db.execute("SELECT * FROM passes ORDER BY id DESC LIMIT 1").fetchone()
         pass_id = latest["id"] if latest else None
         counts = dict(self.db.execute("""
@@ -227,8 +271,8 @@ class ScanState:
             SELECT * FROM movies WHERE state = 'imported'
             ORDER BY changed_at DESC, pass_id DESC LIMIT 30
         """).fetchall()
-        return dict(status=status, latest=latest, counts=counts, attention=attention,
-                    imports=imports, next_movie=self.next_movie())
+        return dict(status=worker["status"], library_size=worker["library_size"], latest=latest,
+                    counts=counts, attention=attention, imports=imports, next_movie=self.next_movie())
 
     def remember_title_slug(self, movie):
         if movie and (slug := movie.get("titleSlug")):

@@ -17,13 +17,14 @@ import yaml
 
 from logging_setup import setup_application_logger
 from progress_report import DASHBOARD, PostProcessingSnapshot, QueueJob, QueueSnapshot
-from scan_state import ScanState, posting_key
+from scan_state import PASS_RECHECK_SECONDS, ScanState, posting_key
 
 CONFIG_PATH = Path("/config/config.yaml")
 POLL_SECONDS = 60
 RECEIPT_TIMEOUT = 15 * 60
 IMPORT_TIMEOUT = 24 * 60 * 60
 API_ERRORS = (requests.RequestException, ValueError, KeyError, TypeError)
+dry_run_library = None
 
 
 @dataclass
@@ -550,26 +551,45 @@ def publish_progress(config, sab, **report):
     DASHBOARD.publish(config, sab.snapshot, post_processing=sab.post_processing, **report)
 
 
+def preview_library(config, client, logger):
+    global dry_run_library
+    now = time.time()
+    scope = (config.radarr_url, config.ignore_tag_name, config.minimum_age_days, config.search_cooldown_days)
+    previous = dry_run_library if dry_run_library and dry_run_library[0] == scope else None
+    if previous and previous[1] > now:
+        return previous[2]
+    try:
+        movies = ordered_library(config, client)
+    except API_ERRORS as error:
+        logger.warning("[DRY RUN] Library refresh will retry (%s)", type(error).__name__)
+        return previous[2] if previous else None
+    dry_run_library = (scope, now + PASS_RECHECK_SECONDS, movies)
+    return movies
+
+
 def run_once(config: AppConfig, logger: logging.Logger) -> None:
     client = RadarrClient(config.radarr_url, config.api_key, config.request_timeout)
     sab = Sabnzbd(config.sabnzbd_url, config.sabnzbd_api_key_file, config.sabnzbd_api_key)
     if config.dry_run:
         reason = sab.poll()
+        movies = preview_library(config, client, logger)
+        library_size = len(movies) if movies is not None else None
         if reason:
             logger.info("[DRY RUN] Waiting | %s", reason)
-            publish_progress(config, sab, status=reason)
+            publish_progress(config, sab, status=reason, library_size=library_size)
             return
         item = ScanState.preview(config.state_dir, config.radarr_url)
-        if item is None:
-            item = next(((movie_id, title, slug) for movie_id, title, reason, slug in ordered_library(config, client)
+        if item is None and movies is not None:
+            item = next(((movie_id, title, slug) for movie_id, title, reason, slug in movies
                          if reason is None), None)
         if item:
             logger.info("[DRY RUN] Would search movie %s | %s", *item[:2])
             publish_progress(config, sab, status="Would search the next movie",
-                             next_movie={"title": item[1], "title_slug": item[2]})
+                             next_movie={"title": item[1], "title_slug": item[2]}, library_size=library_size)
         else:
-            logger.info("[DRY RUN] No eligible movie")
-            publish_progress(config, sab, status="No eligible movie")
+            status = "Radarr library unavailable" if movies is None else "No eligible movie"
+            logger.info("[DRY RUN] %s", status)
+            publish_progress(config, sab, status=status, library_size=library_size)
         return
 
     config.state_dir.mkdir(parents=True, exist_ok=True)
@@ -592,6 +612,25 @@ def run_once(config: AppConfig, logger: logging.Logger) -> None:
 def run_scan(config, client, sab, scan):
     reason = sab.poll()
     reconcile(scan, client)
+    active_pass_id = scan.active_pass_id()
+    library_check_due = scan.library_check_due()
+    search_due = scan.search_due()
+    can_start_pass = active_pass_id is None and not reason and search_due and library_check_due
+    if active_pass_id is not None and library_check_due:
+        try:
+            movies = ordered_library(config, client)
+        except API_ERRORS as error:
+            scan.logger.warning("Library refresh will retry (%s)", type(error).__name__)
+        else:
+            scan.append_new_movies(active_pass_id, movies)
+    elif not can_start_pass and scan.library_size_check_due():
+        try:
+            library_size = len(client.movies())
+        except API_ERRORS as error:
+            scan.logger.warning("Library count will retry (%s)", type(error).__name__)
+        else:
+            with scan.db:
+                scan.remember_library_size(library_size, int(time.time()))
     if scan.awaiting_receipt():
         scan.status("Waiting for Radarr to confirm the previous submission")
         return
@@ -599,11 +638,11 @@ def run_scan(config, client, sab, scan):
     if reason:
         scan.status(reason)
         return
-    if not scan.search_due():
+    if not search_due:
         return
 
     item = scan.next_movie()
-    if item is None and scan.can_start_pass():
+    if item is None and can_start_pass:
         scan.snapshot(ordered_library(config, client))
         item = scan.next_movie()
     if item is None:

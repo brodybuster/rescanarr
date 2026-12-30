@@ -107,6 +107,7 @@ class WorkerTests(unittest.TestCase):
         self.client = self.enterContext(patch("app.RadarrClient")).return_value
         self.sab = self.enterContext(patch("app.Sabnzbd")).return_value
         self.clock = self.enterContext(patch("app.time.time", return_value=1_800_000_000))
+        self.enterContext(patch("app.dry_run_library", None))
         self.movies = {1: movie(1, title="<Movie One>"), 2: movie(2)}
         self.client.movies.side_effect = lambda: list(self.movies.values())
         self.client.movie.side_effect = lambda movie_id: self.movies[movie_id].copy()
@@ -175,6 +176,66 @@ class WorkerTests(unittest.TestCase):
         self.client.find_release.assert_called_once_with(1)
         self.tick(1)
         self.assertEqual([c.args[0] for c in self.client.find_release.call_args_list], [1, 4])
+
+    def test_hourly_refresh_appends_eligible_titles_while_sabnzbd_is_busy(self):
+        self.client.find_release.return_value = None
+        self.tick()
+        self.client.find_release.return_value = RELEASE
+        self.sab.wait_reason.side_effect = [None, "Busy"]
+        self.tick(60)
+        self.sab.wait_reason.side_effect = None
+        self.sab.wait_reason.return_value = "Busy"
+        self.movies[3] = movie(3)
+        self.movies[4] = movie(4, tags=[5])
+
+        self.tick(3539)
+        self.assertEqual(len(self.rows()), 2)
+        self.tick(1)
+        self.assertEqual([(r["movie_id"], r["state"], r["pass_id"], r["position"]) for r in self.rows()],
+                         [(1, "no_upgrade", 1, 0), (2, "deferred", 1, 1), (3, "pending", 1, 2)])
+        self.assertIn("Radarr library · <strong>4</strong> movies", (self.path / "progress.html").read_text())
+        self.client.grab.assert_not_called()
+
+        self.tick(3600)
+        self.assertEqual(len(self.rows()), 3)
+        self.sab.wait_reason.return_value = None
+        self.client.find_release.return_value = None
+        self.tick(60)
+        self.assertEqual([call.args[0] for call in self.client.find_release.call_args_list], [1, 2, 2])
+
+    def test_idle_busy_worker_updates_library_count_without_creating_a_pass(self):
+        self.sab.wait_reason.return_value = "Busy"
+        self.tick()
+        self.assertEqual(self.rows(), [])
+        self.assertIn("Radarr library · <strong>2</strong> movies", (self.path / "progress.html").read_text())
+        self.movies[3] = movie(3)
+        self.tick(3600)
+        self.assertEqual(self.rows(), [])
+        self.assertIn("Radarr library · <strong>3</strong> movies", (self.path / "progress.html").read_text())
+        self.sab.wait_reason.return_value = None
+        self.client.find_release.return_value = None
+        self.tick(60)
+        self.assertEqual(len(self.rows()), 3)
+
+    def test_dry_run_refreshes_library_size_without_a_database(self):
+        self.sab.wait_reason.return_value = "Busy"
+        self.tick(dry_run=True)
+        self.assertIn("Radarr library · <strong>2</strong> movies", app.DASHBOARD.page.decode())
+        self.movies[3] = movie(3, tags=[5])
+        self.tick(3599, dry_run=True)
+        self.client.movies.assert_called_once()
+        self.tick(1, dry_run=True)
+        self.assertIn("Radarr library · <strong>3</strong> movies", app.DASHBOARD.page.decode())
+        self.client.find_release.assert_not_called()
+        self.assertEqual(list(self.path.iterdir()), [])
+
+    def test_failed_pass_refresh_does_not_hold_existing_searches(self):
+        self.client.find_release.return_value = None
+        self.tick()
+        self.client.movies.side_effect = requests.Timeout()
+        self.tick(3600)
+        self.assertEqual([row["state"] for row in self.rows()], ["no_upgrade", "no_upgrade"])
+        self.assertIn("Radarr library · <strong>2</strong> movies", (self.path / "progress.html").read_text())
 
     def test_dry_run_never_searches_or_writes_progress(self):
         self.tick(dry_run=True)

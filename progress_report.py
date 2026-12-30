@@ -179,7 +179,7 @@ class Dashboard:
         self.queue_url = None
 
     def publish(self, config, queue, status, latest=None, counts=None, attention=(), imports=(), next_movie=None,
-                post_processing=None):
+                post_processing=None, library_size=None):
         counts = counts or {}
         if not isinstance(queue, QueueSnapshot):
             queue = None
@@ -195,6 +195,7 @@ class Dashboard:
         mode = "Dry run" if config.dry_run else "Upgrade worker"
         overview = "overview preview" if config.dry_run else "overview"
         pass_time = f'Upgrade pass {latest["id"]} · Started {timestamp(latest["started_at"])}' if latest else mode
+        library = f'<p>Radarr library · <strong>{library_size:,}</strong> movies</p>' if library_size is not None else ""
         if queue:
             check_time = f'<time data-checked="{queue.checked_at}">{timestamp(queue.checked_at)}</time>'
         else:
@@ -213,7 +214,7 @@ class Dashboard:
 <header class="topbar"><div class="brand"><span class="brand-icon" aria-hidden="true">↻</span>Rescanarr</div><span class="sample">{mode}</span></header>
 <div class="content">
   <div class="page-heading">
-    <div><h1>Library progress</h1><p>{pass_time}</p></div>
+    <div><h1>Library progress</h1><p>{pass_time}</p>{library}</div>
     <nav aria-label="Radarr shortcuts">
       {link(radarr + "/activity/queue", "Radarr queue")}
       {link(radarr + "/activity/history", "Radarr history")}

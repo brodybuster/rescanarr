@@ -118,12 +118,18 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
             self.assertEqual(error.exception.code, 404)
             error.exception.close()
 
-    def test_existing_progress_table_migrates_without_resetting_rows(self):
+    def test_existing_progress_tables_migrate_without_resetting_rows(self):
         directory = self.config.state_dir
         directory.mkdir()
         db = sqlite3.connect(directory / "rescanarr.sqlite3")
         try:
             db.executescript("""
+                CREATE TABLE worker (
+                    id INTEGER PRIMARY KEY, radarr_url TEXT NOT NULL,
+                    next_search_at INTEGER NOT NULL DEFAULT 0,
+                    next_pass_at INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL
+                );
+                INSERT INTO worker VALUES (1, 'http://radarr:7878', 1720, 1900, 'Waiting');
                 CREATE TABLE movies (
                     movie_id INTEGER, pass_id INTEGER, title TEXT, state TEXT
                 );
@@ -136,3 +142,7 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
         scan.remember_title_slug({"id": 1, "titleSlug": "2649"})
         record = scan.db.execute("SELECT title, state, title_slug FROM movies").fetchone()
         self.assertEqual(tuple(record), ("A finished movie", "imported", "2649"))
+        with scan.db:
+            scan.remember_library_size(1200, 1800)
+        worker = scan.db.execute("SELECT next_pass_at, library_size, library_checked_at FROM worker").fetchone()
+        self.assertEqual(tuple(worker), (1900, 1200, 1800))

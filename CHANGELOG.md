@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.5 (2026-12-30)
+
+- Refresh Radarr’s library about once an hour and append eligible movies to the active pass without resetting its progress.
+- Show the total Radarr library size separately from the current pass, including in dry run.
+
 ## 0.3.4 (2026-12-30)
 
 - Display a compact dry-run preview above the full-width SABnzbd queue instead of an empty pass card beside it.

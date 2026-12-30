@@ -10,7 +10,7 @@ Rescanarr snapshots the library into a pass and records why movies were skipped.
 
 If the queue fills while a suitable release is being prepared, Rescanarr defers the movie. Deferred movies resume in the order they were deferred, ahead of untouched movies. The worker searches the movie again to refresh the results. Its earlier lookup can advance Radarr’s search timestamp, so Rescanarr uses the saved deferral to continue that movie. Searches are paced at least one minute apart, including searches that find no upgrade.
 
-A pass is finished when its movies have outcomes or are flagged for review. Rescanarr looks for a new eligible pass at most once per hour. Movies added during a pass are considered for the next pass. The last pass remains visible while no movies are eligible.
+A pass is finished when its movies have outcomes or are flagged for review. Rescanarr refreshes the Radarr library about once an hour during an active pass, even while SABnzbd is busy. Eligible movies absent from the pass are added behind the existing pending movies. Deferred movies keep their priority and existing results stay in the pass. Rescanarr also checks for eligible work about once an hour between passes. The last pass remains visible while no movies are eligible.
 
 ### Eligibility
 
@@ -58,7 +58,7 @@ Rescanarr stores SQLite at `/config/database/rescanarr.sqlite3` inside the conta
 
 Open `http://<docker-host>:9898/` on your LAN. Change the host port by editing the left side of `9898:9898` in Compose. Use `127.0.0.1:9898:9898` when an existing local reverse proxy serves the page. The dashboard shows the total SABnzbd download and post-processing queues across all categories, with up to three jobs from each queue. Post-processing uses SABnzbd’s read-only history API to display active and queued jobs and their reported stage. Scan eligibility still follows the download queue and its global pause, including SABnzbd’s pause during post-processing when enabled. [SABnzbd history API](https://sabnzbd.org/wiki/configuration/5.2/api#history-output)
 
-The dashboard gives long SABnzbd filenames more room on wide screens and wraps them when space runs out. **Rescanarr recent imports** shows only downloads that Rescanarr tracked and matched to the intended movie. Use Radarr History to see imports from all sources. Movie titles link to Radarr when the worker has their Radarr slug. Older entries gain links when the worker sees those movies again. The report also links directly to Radarr Queue, Radarr History, and SABnzbd.
+The dashboard shows the total Radarr library size separately from the pass totals. That count refreshes about once an hour, including in dry run, and includes movies excluded by the file age or search cooldown. The dashboard gives long SABnzbd filenames more room on wide screens and wraps them when space runs out. **Rescanarr recent imports** shows only downloads that Rescanarr tracked and matched to the intended movie. Use Radarr History to see imports from all sources. Movie titles link to Radarr when the worker has their Radarr slug. Older entries gain links when the worker sees those movies again. The report also links directly to Radarr Queue, Radarr History, and SABnzbd.
 
 The HTTP listener serves only the progress page. It does not serve files from the config directory or make requests on behalf of the browser. The page reloads every minute. A standalone deployment can set `RESCANARR_WEB_PORT=0` to turn off the HTTP listener and keep the HTML file.
 
@@ -80,7 +80,7 @@ git diff --check
 | Contract | Implementation | Offline verification |
 |---|---|---|
 | Full SABnzbd queue gates search and grab | `Sabnzbd.wait_reason`, `process_movie` | Queue responses, post-search deferral, Radarr duplicate guard |
-| Whole-library progress, eligibility, and FIFO resumption | `ordered_library`, `ScanState` | Pass snapshot, restart, cooldown, deferred ordering, and dry run |
+| Whole-library progress, eligibility, and FIFO resumption | `ordered_library`, `ScanState` | Pass snapshot, hourly refresh and library size, restart, cooldown, deferred ordering, and dry run |
 | Submission and intended import outcomes | `record_submission`, `reconcile`, `Dashboard.publish` | Lost reply, late receipt, matching and mismatched imports, report output |
 | Minute polling and Compose configuration | `load_config`, `scheduler.main` | Environment-only startup settings, legacy YAML, state directory, reload, and legacy scheduler contract |
 | Read-only dashboard, links, and queue display | `progress_report.py`, `Sabnzbd.read_queue`, `Sabnzbd.read_post_processing` | Download and post-processing status, history isolation, HTML escaping, secret redaction, and HTTP file isolation |
