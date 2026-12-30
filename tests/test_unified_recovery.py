@@ -21,8 +21,8 @@ from migration import ATTEMPT_COLUMNS, MOVIE_COLUMNS, migrate, read_source
 from progress_report import Dashboard
 from recovery_worker import initialize, recovery_status
 from release_policy import evaluate
-from reporting import json_report
-from scan_state import ScanState
+from reporting import dashboard_downloads, json_report, open_report
+from scan_state import PASS_RECHECK_SECONDS, ScanState
 
 QUALITY = {"quality": {"id": 30, "name": "Remux-1080p"}}
 CURRENT = {"id": 17, "quality": QUALITY, "languages": [{"id": 1}], "edition": "",
@@ -137,6 +137,129 @@ class RecoveryWorkerTests(unittest.TestCase):
         self.tick(60, execution="preview")
         self.assertEqual(database.read_bytes(), before)
         self.radarr.releases.assert_not_called()
+
+    def test_library_removal_preserves_history_and_reconciles_submitted_downloads(self):
+        with self.database() as scan, scan.db:
+            initialize(scan.db, [dict(self.movie, id=movie_id) for movie_id in (3, 4, 5, 6)])
+            scan.db.executescript("""
+                INSERT INTO passes VALUES (1,1799999990);
+                INSERT INTO movies(pass_id,movie_id,position,title,state,detail,changed_at) VALUES
+                    (1,3,1,'Pending upgrade','pending','',1799999990),
+                    (1,4,2,'Failed upgrade','failed','Upgrade failure detail',1799999990),
+                    (1,5,3,'Imported upgrade','imported','Verified Radarr import',1799999990);
+                UPDATE recovery_movies SET state='searched',outcome='post_processing_failed' WHERE id=4;
+                UPDATE recovery_movies SET state='searched',outcome='download_succeeded' WHERE id=5;
+                UPDATE recovery_movies SET state='searched',outcome='Grab recorded before submission' WHERE id=6;
+                INSERT INTO recovery_files VALUES (1,4,'Failed movie.mkv'),(1,5,'Recovered movie.mkv');
+                INSERT INTO diagnostics(mode,pass_id,movie_id,execution,searched_at,outcome,data)
+                  VALUES ('recovery',1,4,'active',1799999990,'candidate_selected','{}');
+                INSERT INTO download_attempts
+                  (mode,pass_id,id,movie_id,posting,title,indexer,requested_at,previous_event_id,
+                   state,detail,download_id,updated_at,imported_movie_id) VALUES
+                    ('recovery',1,1,4,'failure','Failed release','Fixture',1799999910,0,
+                     'post_processing_failed','Historical unpack failure','SAB_FAIL',1799999990,NULL),
+                    ('recovery',1,2,5,'success','Imported release','Fixture',1799999910,0,
+                     'download_succeeded','Matching Radarr import event','SAB_SUCCESS',1799999990,5),
+                    ('recovery',1,3,6,'queued','Pending release','Fixture',1799999910,0,
+                     'queued','Radarr confirmed the grab','SAB_QUEUED',1799999990,NULL);
+                UPDATE worker SET library_checked_at=1800000000;
+            """)
+        self.radarr.movies.return_value = []
+        self.radarr.movie.return_value = None
+        self.sab.poll.return_value = "SABnzbd downloads are paused"
+        self.tick(PASS_RECHECK_SECONDS - 1)
+        self.radarr.movies.assert_not_called()
+        self.tick(1)
+        self.radarr.movies.assert_called_once()
+        self.assertEqual([entry.args for entry in self.radarr.movie.call_args_list], [(3,), (4,), (5,), (6,)])
+        self.radarr.releases.assert_not_called()
+        self.radarr.override.assert_not_called()
+
+        with self.database() as scan:
+            for mode, total in (("upgrade", 3), ("recovery", 4)):
+                report = json_report(scan.db, mode)["passes"][0]
+                self.assertEqual((report["total"], report["processed"], report["removed"]), (total, total, total))
+                self.assertEqual((report["remaining"], report["outstanding"], report["needs_review"]), (0, 0, 0))
+                self.assertEqual((report["successful"], report["status"]), (1, "complete"))
+                self.assertEqual(len(json_report(scan.db, mode, outcome="removed")["passes"][0]["movies"]), total)
+                self.assertEqual(json_report(scan.db, mode, unsuccessful=True)["passes"][0]["movies"], [])
+                self.assertTrue(all(row["category"] == "removed" for row in report["movies"]))
+            self.assertIsNone(scan.next_movie())
+            details = json_report(scan.db, "recovery", movie_id=4)["passes"][0]["movies"][0]
+            self.assertEqual(details["outcome"], "post_processing_failed")
+            self.assertEqual(details["original_filename"], "Failed movie.mkv")
+            self.assertEqual(details["searches"][0]["outcome"], "candidate_selected")
+            self.assertEqual(details["attempts"][0]["detail"], "Historical unpack failure")
+            self.assertEqual(dashboard_downloads(scan.db)[0]["download_id"], "SAB_QUEUED")
+        html = (self.config.report_dir / "progress.html").read_text()
+        self.assertIn("4 removed from Radarr", html)
+        self.assertIn("Removed from Radarr · SAB_QUEUED", html)
+
+        event = self.event("SAB_QUEUED", movie=6, event_id=4, kind="downloadFailed", message="Missing articles")
+        self.radarr.download_history.return_value = [event]
+        self.tick(60, mode="upgrade")
+        self.assertEqual(self.attempt_states()[-1], ("recovery", "articles_unavailable", "SAB_QUEUED", None))
+        with self.database() as scan:
+            queued = json_report(scan.db, "recovery", movie_id=6)["passes"][0]["movies"][0]
+            self.assertEqual(queued["category"], "removed")
+            self.assertEqual(queued["outcome"], "Grab recorded before submission")
+            self.assertIn("queued: Radarr confirmed the grab", [e["detail"] for e in queued["attempts"][0]["evidence"]])
+        self.radarr.movies.assert_called_once()
+        self.radarr.releases.assert_not_called()
+
+    def test_removed_movie_can_still_receive_an_import_confirmation_for_its_submission(self):
+        self.initialize()
+        self.tick()
+        self.radarr.override.assert_called_once()
+        self.radarr.movies.return_value = []
+        self.radarr.movie.return_value = None
+        self.radarr.movie_history.return_value = [self.grab()]
+        self.radarr.download_history.return_value = [self.event()]
+        self.tick(PASS_RECHECK_SECONDS)
+        self.assertEqual(self.attempt_states(), [("recovery", "download_succeeded", "SAB_1", 3)])
+        self.radarr.override.assert_called_once()
+        with self.database() as scan:
+            details = json_report(scan.db, "recovery", movie_id=3)["passes"][0]["movies"][0]
+            self.assertEqual((details["category"], details["import_verification"]), ("removed", "intended_movie"))
+            self.assertEqual(details["outcome"], "Grab recorded before submission")
+
+    def test_library_absence_needs_confirmation_and_missing_media_is_not_removal(self):
+        self.initialize()
+        self.sab.poll.return_value = "SABnzbd downloads are paused"
+        self.radarr.movies.side_effect = requests.Timeout
+        self.tick()
+        self.radarr.movie.assert_not_called()
+        self.radarr.movies.side_effect = None
+        self.radarr.movies.return_value = []
+        self.radarr.movie.side_effect = requests.HTTPError
+        self.tick(60)
+        with self.database() as scan:
+            self.assertEqual(recovery_status(scan.db, 1)["removed"], 0)
+            self.assertTrue(scan.library_size_check_due())
+
+        self.radarr.movie.side_effect = None
+        self.radarr.movie.return_value = dict(self.movie, hasFile=False)
+        self.tick(60)
+        with self.database() as scan:
+            self.assertEqual(recovery_status(scan.db, 1)["removed"], 0)
+        self.radarr.movie.reset_mock()
+        self.radarr.movies.return_value = [dict(self.movie, hasFile=False)]
+        self.tick(PASS_RECHECK_SECONDS)
+        self.radarr.movie.assert_not_called()
+        with self.database() as scan:
+            self.assertEqual(recovery_status(scan.db, 1)["remaining"], 1)
+            self.assertEqual(recovery_status(scan.db, 1)["removed"], 0)
+
+    def test_preview_reads_existing_database_before_removal_schema_is_initialized(self):
+        self.initialize()
+        with self.database() as scan, scan.db:
+            scan.db.execute("DROP TABLE library_removals")
+        database = self.config.state_dir / "rescanarr.sqlite3"
+        before = database.read_bytes()
+        with open_report(self.config.state_dir, self.config.radarr_url) as db:
+            self.assertEqual(json_report(db, "recovery")["passes"][0]["removed"], 0)
+        self.tick(execution="preview")
+        self.assertEqual(database.read_bytes(), before)
 
     def test_search_only_keeps_budget_then_active_searches_and_submits(self):
         self.initialize()

@@ -92,12 +92,15 @@ def activity_panels(db, mode, radarr_url, secrets):
         result = (row["result"] or "Result unavailable").replace("_", " ")
         row["detail"] = f"Saved recovery check · {result}" if row.get("historical") else result
     for row in downloads:
+        removed = row["removed_at"] is not None
         row["detail"] = " · ".join(part for part in (
-            f'{row["mode"].title()} pass {row["pass_id"]}', row["download_id"], row["detail"]
+            f'{row["mode"].title()} pass {row["pass_id"]}',
+            "Removed from Radarr" if removed else None, row["download_id"], row["detail"]
         ) if part)
         row["report_url"] = (f'api/v1/movies/{row["movie_id"]}/attempts'
                              f'?mode={row["mode"]}&pass_id={row["pass_id"]}')
-        row["label"] = TRACKING_LABELS[row["state"]]
+        row["label"] = ("Download result unresolved" if removed and row["state"] == "needs_review"
+                        else TRACKING_LABELS[row["state"]])
         row["tone"] = "warning-text"
     for row in imports:
         row["detail"] = "Radarr confirmed the import for this movie"
@@ -199,6 +202,8 @@ def pass_card(entry):
         notes.append("Monitoring late imports")
     elif status == "reconciling":
         notes.append("Waiting for downloads or imports")
+    if removed := entry["removed"]:
+        notes.append(f"{removed:,} removed from Radarr")
     note = '<p class="pass-note">' + "".join(f"<span>{item}</span>" for item in notes) + "</p>" if notes else ""
     metrics = [
         ("Remaining", entry["remaining"], ""),

@@ -352,6 +352,22 @@ class WorkerTests(unittest.TestCase):
 
 
 class RadarrContractTests(unittest.TestCase):
+    def test_library_refresh_requires_valid_ids_and_only_movie_404_means_absent(self):
+        client = app.RadarrClient("http://radarr.test", "fixture")
+        for rows in ({"id": 1}, [{"title": "Missing ID"}], [{"id": True}], [{"id": 1}, {"id": 1}]):
+            with self.subTest(rows=rows), patch.object(client, "get", return_value=rows):
+                with self.assertRaisesRegex(ValueError, "Invalid Radarr library"):
+                    client.movies()
+        for status in (404, 503):
+            response = requests.Response()
+            response.status_code = status
+            with self.subTest(status=status), patch.object(client, "get", side_effect=requests.HTTPError(response=response)):
+                if status == 404:
+                    self.assertIsNone(client.movie(1))
+                else:
+                    with self.assertRaises(requests.HTTPError):
+                        client.movie(1)
+
     def test_only_grabs_an_approved_same_movie_result_without_an_override(self):
         client = app.RadarrClient("http://radarr.test", "fixture")
         choices = [

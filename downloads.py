@@ -43,6 +43,15 @@ def update(scan, item, state, detail, *, download_id=None, imported_movie_id=Non
     detail = clean(detail, scan.secrets)
     identity = attempt_identity(item)
     with scan.db:
+        removed = scan.db.execute("""
+            SELECT 1 FROM library_removals WHERE mode=? AND pass_id=? AND movie_id=?
+        """, (item["mode"], item["pass_id"], item["movie_id"])).fetchone()
+        if removed and item["detail"] and (state != item["state"] or detail != item["detail"]):
+            scan.db.execute("""
+                INSERT OR IGNORE INTO attempt_evidence
+                    (mode,pass_id,attempt_id,observed_at,source,detail)
+                VALUES (?,?,?,?,'previous_attempt_status',?)
+            """, (*identity, item["updated_at"], clean(f'{item["state"]}: {item["detail"]}', scan.secrets)))
         scan.db.execute("""
             UPDATE download_attempts SET state=?, detail=?, updated_at=?,
                 download_id=coalesce(?,download_id), imported_movie_id=coalesce(?,imported_movie_id)
@@ -51,6 +60,8 @@ def update(scan, item, state, detail, *, download_id=None, imported_movie_id=Non
                  OR (? IS NOT NULL AND imported_movie_id IS NOT ?))
         """, (state, detail, now, download_id, imported_movie_id, *identity,
               state, detail, download_id, download_id, imported_movie_id, imported_movie_id))
+        if removed:
+            return
         if item["mode"] == "upgrade":
             display_state = {
                 "awaiting_confirmation": "submitting", "queued": "grab_confirmed",

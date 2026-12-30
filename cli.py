@@ -93,7 +93,9 @@ def main():
                 raise ValueError("Only the latest recovery pass can retry search errors")
             with scan.db:
                 rows = scan.db.execute("""
-                    UPDATE recovery_movies SET state='pending',attempts=0 WHERE pass_id=? AND state='error'
+                    UPDATE recovery_movies AS m SET state='pending',attempts=0 WHERE pass_id=? AND state='error'
+                      AND NOT EXISTS (SELECT 1 FROM library_removals r
+                        WHERE r.mode='recovery' AND r.pass_id=m.pass_id AND r.movie_id=m.id)
                 """, (pass_id,)).rowcount
                 if rows:
                     scan.db.execute("UPDATE recovery_passes SET completed_at=NULL WHERE id=?", (pass_id,))

@@ -38,19 +38,28 @@ def initialize(db, movies, secrets=()):
 
 
 def recovery_status(db, pass_id):
-    counts = dict(db.execute("SELECT state,count(*) FROM recovery_movies WHERE pass_id=? GROUP BY state",
-                             (pass_id,)))
+    rows = db.execute("""
+        SELECT m.state,m.outcome,r.movie_id IS NOT NULL AS removed,count(*) AS count
+        FROM recovery_movies m LEFT JOIN library_removals r
+          ON r.mode='recovery' AND r.pass_id=m.pass_id AND r.movie_id=m.id
+        WHERE m.pass_id=? GROUP BY m.state,m.outcome,removed
+    """, (pass_id,)).fetchall()
+    counts = {}
+    for state, _, _, count in rows:
+        counts[state] = counts.get(state, 0) + count
     outstanding = db.execute("""
-        SELECT count(*) FROM download_attempts WHERE mode='recovery' AND pass_id=? AND state IN
+        SELECT count(*) FROM download_attempts a WHERE a.mode='recovery' AND a.pass_id=? AND a.state IN
           ('submitting','awaiting_confirmation','fetch_failed_pending','queued','failure_pending','awaiting_import')
+        AND NOT EXISTS (SELECT 1 FROM library_removals r
+            WHERE r.mode=a.mode AND r.pass_id=a.pass_id AND r.movie_id=a.movie_id)
     """, (pass_id,)).fetchone()[0]
-    outcomes = dict(db.execute("SELECT outcome,count(*) FROM recovery_movies WHERE pass_id=? GROUP BY outcome",
-                               (pass_id,)))
-    remaining = sum(counts.get(state, 0) for state in ("pending", "searching", "waiting_radarr"))
-    remaining += outcomes.get("Eligible candidate", 0)
-    return dict(total=sum(counts.values()), processed=sum(counts.values()) - remaining, remaining=remaining,
+    remaining = sum(count for state, outcome, removed, count in rows if not removed
+                    and (state in ("pending", "searching", "waiting_radarr") or outcome == "Eligible candidate"))
+    total = sum(counts.values())
+    return dict(total=total, processed=total - remaining, remaining=remaining,
                 outstanding=outstanding, states=counts,
-                successful=sum(outcomes.get(outcome, 0) for outcome in SUCCESS))
+                removed=sum(count for _, _, removed, count in rows if removed),
+                successful=sum(count for _, outcome, _, count in rows if outcome in SUCCESS))
 
 
 def next_movie(db, pass_id, search_only=False, busy_movies=()):
@@ -60,12 +69,16 @@ def next_movie(db, pass_id, search_only=False, busy_movies=()):
             LEFT JOIN diagnostics d ON d.mode='recovery' AND d.pass_id=m.pass_id
               AND d.movie_id=m.id AND d.execution='search-only'
             WHERE m.pass_id=? AND m.state IN ('pending','searching')
+              AND NOT EXISTS (SELECT 1 FROM library_removals r
+                WHERE r.mode='recovery' AND r.pass_id=m.pass_id AND r.movie_id=m.id)
             GROUP BY m.pass_id,m.id
             HAVING count(d.id)<3 AND sum(CASE WHEN d.outcome!='search_api_failure' THEN 1 ELSE 0 END)=0
             ORDER BY diagnostic_attempts, (m.state='searching') DESC, m.attempts, m.id LIMIT 1
         """, (pass_id,)).fetchone()
     rows = db.execute("""
-        SELECT * FROM recovery_movies WHERE pass_id=? AND state IN ('pending','searching')
+        SELECT m.* FROM recovery_movies m WHERE m.pass_id=? AND m.state IN ('pending','searching')
+          AND NOT EXISTS (SELECT 1 FROM library_removals r
+            WHERE r.mode='recovery' AND r.pass_id=m.pass_id AND r.movie_id=m.id)
         ORDER BY (state='searching') DESC, attempts, id
     """, (pass_id,))
     return next((row for row in rows if row["id"] not in busy_movies and not blocked(db, row["id"])), None)
@@ -256,7 +269,11 @@ def record_native(db, movie, state, outcome, download_id=None, *, observed_state
 
 def settle_native(scan, client):
     db = scan.db
-    movies = db.execute("SELECT * FROM recovery_movies WHERE state='waiting_radarr'").fetchall()
+    movies = db.execute("""
+        SELECT m.* FROM recovery_movies m WHERE m.state='waiting_radarr'
+        AND NOT EXISTS (SELECT 1 FROM library_removals r
+          WHERE r.mode='recovery' AND r.pass_id=m.pass_id AND r.movie_id=m.id)
+    """).fetchall()
     if not movies:
         return
     searching = client.active_searches()
@@ -322,6 +339,8 @@ def reconcile_late(scan, client):
               AND a.id=(SELECT max(id) FROM download_attempts WHERE mode='recovery'
                         AND pass_id=m.pass_id AND movie_id=m.id)
             WHERE m.pass_id=? AND m.state IN ('searched','error','skipped') AND m.checked_at IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM library_removals r
+                WHERE r.mode='recovery' AND r.pass_id=m.pass_id AND r.movie_id=m.id)
               AND coalesce(m.outcome,'') NOT IN ({','.join('?' for _ in SUCCESS)})
               AND coalesce(a.state,'') NOT IN ({','.join('?' for _ in ACTIVE)})
               AND coalesce(m.outcome,'') NOT IN ('Eligible candidate','Grab recorded before submission')
@@ -397,6 +416,8 @@ def tick(config, scan, client, sab, reason):
             db.execute("""
                 UPDATE recovery_movies SET state='pending',attempts=0,outcome='Active recovery pending'
                 WHERE pass_id=? AND state='searched' AND outcome='Eligible candidate'
+                  AND NOT EXISTS (SELECT 1 FROM library_removals r WHERE r.mode='recovery'
+                                  AND r.pass_id=recovery_movies.pass_id AND r.movie_id=recovery_movies.id)
                   AND NOT EXISTS (SELECT 1 FROM download_attempts a WHERE a.mode='recovery'
                                   AND a.pass_id=recovery_movies.pass_id AND a.movie_id=recovery_movies.id)
             """, (recovery_pass["id"],))
@@ -407,6 +428,8 @@ def tick(config, scan, client, sab, reason):
             db.execute(f"""
                 UPDATE recovery_movies AS m SET state='searched', outcome='earlier_submission_unresolved', checked_at=?
                 WHERE m.pass_id=? AND m.state IN ('pending','searching')
+                  AND NOT EXISTS (SELECT 1 FROM library_removals r
+                    WHERE r.mode='recovery' AND r.pass_id=m.pass_id AND r.movie_id=m.id)
                   AND (EXISTS (SELECT 1 FROM download_attempts a
                                WHERE a.movie_id=m.id AND a.state IN ({marks}))
                        OR EXISTS (SELECT 1 FROM recovery_movies old WHERE old.id=m.id

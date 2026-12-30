@@ -2,6 +2,12 @@
 
 A recovery pass uses the installed-file library snapshot created by `recovery init`. New movies remain outside that pass. The same pass resumes after a restart and after switching from upgrade back to recovery. The console and dashboard show when search work is exhausted, some downloads remain outstanding, or the pass is complete. Late import checks continue through subsequent passes and while running either operating mode with active or search-only execution.
 
+## Library removals
+
+Once an hour during active or search-only execution, the worker checks the current snapshots for both modes against Radarr’s library. A movie counts as removed when it is absent from a valid library response and its movie endpoint returns HTTP 404. Movies still listed without a media file remain in the snapshot. A failed library check or an inconclusive movie response leaves the saved results unchanged and is retried on a later worker tick. Preview displays saved removals.
+
+A confirmed removal counts as processed in the original snapshot and appears under **Pass reports → Other outcomes → Removed from Radarr**. The movie leaves the search list and Needs Review. Rescanarr keeps the original outcome, filename, searches, and attempted downloads. Previously submitted downloads remain in reconciliation and can appear in the downloads panel. Completed import counts retain imports verified before removal.
+
 ## Eligibility and ranking
 
 The release must target the same movie, use Usenet, be downloadable normally, match exact installed quality ID, match the set of installed language IDs, and match normalized edition. Other Radarr rejections, including a blocklist and a profile score minimum, exclude a release. The existing-file score rejection can be overridden only on a tie or for the verified original posting. Ranking checks higher scores first, then the original if the history verifies it, then other equal scores. The original is resolved from the latest successful import and matching grab. Rescanarr compares posting identities and metadata to recognize supported indexer ID or proxy host changes. Ties consider the latest matching grab and Radarr release weight.

@@ -22,10 +22,11 @@ MOVIE_CSV = """
         m.candidate_count,m.best_score,m.best_title,m.best_indexer,m.exact_last_grab,m.checked_at,
         (SELECT count(*) FROM download_attempts WHERE mode='recovery' AND pass_id=m.pass_id AND movie_id=m.id) AS grabs,
         a.state AS grab_state,a.detail AS grab_reason,a.download_id,a.imported_movie_id,
-        datetime(a.updated_at,'unixepoch') AS grab_updated_utc
+        datetime(a.updated_at,'unixepoch') AS grab_updated_utc,r.removed_at
     FROM recovery_movies m LEFT JOIN download_attempts a
       ON a.mode='recovery' AND a.pass_id=m.pass_id AND a.movie_id=m.id
       AND a.id=(SELECT max(id) FROM download_attempts WHERE mode='recovery' AND pass_id=m.pass_id AND movie_id=m.id)
+    LEFT JOIN library_removals r ON r.mode='recovery' AND r.pass_id=m.pass_id AND r.movie_id=m.id
     WHERE m.pass_id=? ORDER BY m.id
 """
 ATTEMPT_CSV = """
@@ -45,8 +46,12 @@ def open_report(directory, radarr_url):
         return
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
         db.row_factory = sqlite3.Row
-        db.execute("PRAGMA query_only=ON")
         db.execute("BEGIN")
+        # Preview can read a pre-upgrade database before the writable worker initializes its schema.
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='library_removals'").fetchone():
+            db.execute("""CREATE TEMP VIEW library_removals AS
+                          SELECT NULL AS mode,NULL AS pass_id,NULL AS movie_id,NULL AS removed_at WHERE 0""")
+        db.execute("PRAGMA query_only=ON")
         source = db.execute("SELECT radarr_url FROM worker").fetchone()
         ready = db.execute("SELECT 1 FROM sqlite_master WHERE name='download_attempts'").fetchone()
         yield db if source and source[0] == radarr_url and ready else None
@@ -85,10 +90,11 @@ def dashboard_downloads(db):
     placeholders = ",".join("?" for _ in states)
     return db.execute(f"""
         SELECT a.mode,a.pass_id,a.movie_id,coalesce(u.title,r.title,a.title) AS title,
-               u.title_slug,r.year,a.updated_at AS recorded_at,a.state,a.detail,a.download_id
+               u.title_slug,r.year,a.updated_at AS recorded_at,a.state,a.detail,a.download_id,x.removed_at
         FROM download_attempts a
         LEFT JOIN movies u ON a.mode='upgrade' AND u.pass_id=a.pass_id AND u.movie_id=a.movie_id
         LEFT JOIN recovery_movies r ON a.mode='recovery' AND r.pass_id=a.pass_id AND r.id=a.movie_id
+        LEFT JOIN library_removals x ON x.mode=a.mode AND x.pass_id=a.pass_id AND x.movie_id=a.movie_id
         WHERE a.state IN ({placeholders})
         ORDER BY (a.state IN ({','.join('?' for _ in ACTIVE)})) DESC,a.updated_at DESC,a.mode,a.pass_id DESC,a.id DESC
     """, (*states, *ACTIVE)).fetchall()
@@ -135,6 +141,8 @@ def recovery_review_count(db, pass_id):
             AND a.id=(SELECT max(id) FROM download_attempts WHERE mode='recovery'
                       AND pass_id=m.pass_id AND movie_id=m.id)
         WHERE m.pass_id=? AND m.state NOT IN ('pending','searching','waiting_radarr')
+          AND NOT EXISTS (SELECT 1 FROM library_removals r
+                WHERE r.mode='recovery' AND r.pass_id=m.pass_id AND r.movie_id=m.id)
         GROUP BY m.state,m.outcome,a.state
     """, (pass_id,))
     return sum(count for state, outcome, latest, count in rows
@@ -149,13 +157,23 @@ def summaries(db, mode=None, pass_id=None):
         for row in db.execute("SELECT * FROM passes ORDER BY id DESC"):
             if pass_id is not None and row["id"] != pass_id:
                 continue
-            states = dict(db.execute("SELECT state,count(*) FROM movies WHERE pass_id=? GROUP BY state", (row["id"],)))
-            remaining = states.get("pending", 0) + states.get("deferred", 0)
-            outstanding = states.get("submitting", 0) + states.get("grab_confirmed", 0)
+            rows = db.execute("""
+                SELECT m.state,r.movie_id IS NOT NULL,count(*) FROM movies m
+                LEFT JOIN library_removals r ON r.mode='upgrade' AND r.pass_id=m.pass_id AND r.movie_id=m.movie_id
+                WHERE m.pass_id=? GROUP BY 1,2
+            """, (row["id"],)).fetchall()
+            live = {state: count for state, removed, count in rows if not removed}
+            states = live.copy()
+            for state, removed, count in rows:
+                if removed:
+                    states[state] = states.get(state, 0) + count
+            remaining = live.get("pending", 0) + live.get("deferred", 0)
+            outstanding = live.get("submitting", 0) + live.get("grab_confirmed", 0)
             total = sum(states.values())
             result.append(dict(row, pass_id=row["id"], mode="upgrade", total=total, processed=total - remaining,
                                remaining=remaining, outstanding=outstanding, successful=states.get("imported", 0),
-                               states=states, needs_review=sum(states.get(state, 0) for state in UPGRADE_REVIEW_STATES),
+                               removed=total - sum(live.values()), states=states,
+                               needs_review=sum(live.get(state, 0) for state in UPGRADE_REVIEW_STATES),
                                status="in_progress" if remaining else "reconciling" if outstanding else "complete"))
     if mode in (None, "recovery"):
         for row in db.execute("SELECT * FROM recovery_passes ORDER BY id DESC"):
@@ -214,12 +232,16 @@ def report_movies(db, mode, pass_id, movie_id=None, outcome=None, unsuccessful=F
     if db is None:
         return []
     if mode == "upgrade":
-        rows = db.execute("SELECT * FROM movies WHERE pass_id=? AND (? IS NULL OR movie_id=?) ORDER BY position",
-                          (pass_id, movie_id, movie_id))
+        rows = db.execute("""
+            SELECT m.*,r.removed_at FROM movies m
+            LEFT JOIN library_removals r ON r.mode='upgrade' AND r.pass_id=m.pass_id AND r.movie_id=m.movie_id
+            WHERE m.pass_id=? AND (? IS NULL OR m.movie_id=?) ORDER BY m.position
+        """, (pass_id, movie_id, movie_id))
     else:
         rows = db.execute("""
-            SELECT m.*,f.basename AS original_filename FROM recovery_movies m
+            SELECT m.*,f.basename AS original_filename,r.removed_at FROM recovery_movies m
             LEFT JOIN recovery_files f ON f.pass_id=m.pass_id AND f.movie_id=m.id
+            LEFT JOIN library_removals r ON r.mode='recovery' AND r.pass_id=m.pass_id AND r.movie_id=m.id
             WHERE m.pass_id=? AND (? IS NULL OR m.id=?) ORDER BY m.id
         """, (pass_id, movie_id, movie_id))
     result = []
@@ -247,13 +269,19 @@ def report_movies(db, mode, pass_id, movie_id=None, outcome=None, unsuccessful=F
             SELECT recorded_at,state,detail,download_id FROM retry_events WHERE pass_id=? AND movie_id=? ORDER BY id
         """, (pass_id, key))] if mode == "recovery" else []
         group = category(movie["state"], movie.get("outcome"), attempts[-1]["state"] if attempts else None, searches)
-        if unsuccessful and group in ("verified_import", "search_pending", "outstanding", "native_retry",
-                                      "candidate_found", "excluded"):
+        removed = movie["removed_at"] is not None
+        if unsuccessful and (removed or group in ("verified_import", "search_pending", "outstanding",
+                                                   "native_retry", "candidate_found", "excluded")):
             continue
-        if outcome and outcome not in (group, movie.get("outcome"), movie["state"],
+        if outcome and outcome not in ("removed" if removed else group, group, movie.get("outcome"), movie["state"],
                                        *(attempt["state"] for attempt in attempts),
                                        *(search["outcome"] for search in searches)):
             continue
+        import_group = group
+        if removed and group != "verified_import" and attempts:
+            destination = attempts[-1]["imported_movie_id"]
+            if destination is not None:
+                import_group = "verified_import" if destination == key else "incorrect_movie_import"
         latest = searches[-1] if searches else {}
         installed = latest.get("installed") or {
             "quality": {"id": None, "name": movie.get("quality")}, "languages": None,
@@ -262,15 +290,16 @@ def report_movies(db, mode, pass_id, movie_id=None, outcome=None, unsuccessful=F
         movie.update(
             year=movie.get("year", latest.get("year")), original_filename=movie.get("original_filename") or
             latest.get("original_filename"), installed=installed, searches=searches, attempts=attempts,
-            native_retry_history=retries, category=group, needs_review=needs_review(mode, movie["state"], group),
+            native_retry_history=retries, category="removed" if removed else group,
+            needs_review=not removed and needs_review(mode, movie["state"], group),
             diagnostics_availability=("captured" if any("candidates" in entry for entry in searches)
                                       else "historical_candidate_metadata_unavailable" if movie.get("checked_at")
                                       else "no_candidate_metadata_recorded"),
-            resolution=("unresolved" if group in ("outstanding", "unresolved", "native_retry") else
+            resolution=("terminal" if removed else "unresolved" if group in ("outstanding", "unresolved", "native_retry") else
                         "potentially_retryable" if group == "search_error" or movie["state"] in
                           ("pending","deferred","searching") else "terminal"),
-            import_verification=("intended_movie" if group == "verified_import" else
-                                 "different_movie" if group == "incorrect_movie_import" else
+            import_verification=("intended_movie" if import_group == "verified_import" else
+                                 "different_movie" if import_group == "incorrect_movie_import" else
                                  "unconfirmed" if group in ("outstanding", "unresolved") else "no_import_evidence"),
         )
         # Keep unavailable fields explicit. An outcome category is a classification of recorded evidence.

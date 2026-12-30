@@ -71,7 +71,7 @@
     no_eligible_release: "No eligible release", no_search_results: "No search results",
     candidate_found: "Candidates found in search-only execution", search_error: "Search errors",
     unresolved: "Unconfirmed submissions or imports", incorrect_movie_import: "Incorrect import destination",
-    excluded: "Excluded or removed", exhausted_candidates: "Eligible postings exhausted",
+    removed: "Removed from Radarr", excluded: "Excluded", exhausted_candidates: "Eligible postings exhausted",
     other_review: "Other recorded outcomes", outstanding: "Outstanding downloads",
     verified_import: "Verified imports", native_retry: "Radarr native retry"
   };

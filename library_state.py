@@ -69,6 +69,11 @@ SCHEMA = """
             PRIMARY KEY (pass_id, movie_id),
             FOREIGN KEY (pass_id,movie_id) REFERENCES recovery_movies(pass_id,id)
         );
+        CREATE TABLE IF NOT EXISTS library_removals (
+            mode TEXT NOT NULL CHECK (mode IN ('upgrade','recovery')),
+            pass_id INTEGER NOT NULL, movie_id INTEGER NOT NULL, removed_at INTEGER NOT NULL,
+            PRIMARY KEY (mode,pass_id,movie_id)
+        );
         CREATE TABLE IF NOT EXISTS download_attempts (
             mode TEXT NOT NULL CHECK (mode IN ('upgrade','recovery')),
             pass_id INTEGER NOT NULL, id INTEGER NOT NULL, movie_id INTEGER NOT NULL,

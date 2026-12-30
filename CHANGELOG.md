@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2 (2026-12-30)
+
+- Exclude movies confirmed removed from Radarr from current upgrade and recovery work and Needs Review. Keep the original pass totals, saved outcomes, and download tracking.
+
 ## 1.0.1 (2026-12-30)
 
 - Refresh dashboard data in the background and keep the selected pass, open report groups, and scroll position when the page refreshes.

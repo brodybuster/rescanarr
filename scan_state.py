@@ -11,6 +11,8 @@ from library_state import SCHEMA, blocked, clean, record_attempt
 PASS_RECHECK_SECONDS = 60 * 60
 SEARCH_ORDER = """
     WHERE pass_id = (SELECT max(id) FROM passes) AND state IN ('pending', 'deferred')
+      AND NOT EXISTS (SELECT 1 FROM library_removals r
+          WHERE r.mode='upgrade' AND r.pass_id=movies.pass_id AND r.movie_id=movies.movie_id)
     ORDER BY deferred_at IS NULL, deferred_at, position
     LIMIT 1
 """
@@ -106,11 +108,35 @@ class ScanState:
     def remember_library_size(self, size, checked_at):
         self.db.execute("UPDATE worker SET library_size = ?, library_checked_at = ?", (size, checked_at))
 
+    def reconcile_library(self, movies, lookup_movie):
+        present = {movie["id"] for movie in movies}
+        candidates = self.db.execute("""
+            WITH current_movies(mode, pass_id, movie_id) AS (
+                SELECT 'upgrade',pass_id,movie_id FROM movies WHERE pass_id=(SELECT max(id) FROM passes)
+                UNION ALL
+                SELECT 'recovery',pass_id,id FROM recovery_movies
+                WHERE pass_id=(SELECT max(id) FROM recovery_passes)
+            )
+            SELECT * FROM current_movies m WHERE NOT EXISTS (
+                SELECT 1 FROM library_removals r
+                WHERE r.mode=m.mode AND r.pass_id=m.pass_id AND r.movie_id=m.movie_id
+            )
+        """).fetchall()
+        missing = {movie_id for _, _, movie_id in candidates if movie_id not in present}
+        confirmed = {movie_id for movie_id in sorted(missing) if lookup_movie(movie_id) is None}
+        now = int(time.time())
+        with self.db:
+            self.db.executemany("INSERT INTO library_removals VALUES (?,?,?,?)",
+                                ((*row, now) for row in candidates if row["movie_id"] in confirmed))
+            self.remember_library_size(len(movies), now)
+
     def active_pass_id(self):
         row = self.db.execute("""
             SELECT pass_id FROM movies
             WHERE pass_id = (SELECT max(id) FROM passes)
               AND state IN ('pending', 'deferred', 'submitting', 'grab_confirmed')
+              AND NOT EXISTS (SELECT 1 FROM library_removals r
+                  WHERE r.mode='upgrade' AND r.pass_id=movies.pass_id AND r.movie_id=movies.movie_id)
             LIMIT 1
         """).fetchone()
         return row[0] if row else None
@@ -137,7 +163,6 @@ class ScanState:
             self.db.executemany("UPDATE movies SET title_slug = ? WHERE movie_id = ? AND title_slug IS NULL",
                                 ((slug, movie_id) for movie_id, _, _, slug, _ in rows if slug))
             # Keep the latest useful pass on screen while the library cools down.
-            self.remember_library_size(len(movies), now)
             self.schedule_library_check(now)
             if all(row[-1] for row in rows) and self.db.execute("SELECT 1 FROM passes").fetchone():
                 return
@@ -157,7 +182,6 @@ class ScanState:
                 for position, (movie_id, title, slug) in enumerate(eligible, next_position)]
         with self.db:
             self.insert_movies(pass_id, rows, now)
-            self.remember_library_size(len(movies), now)
             self.schedule_library_check(now)
         if rows:
             self.logger.info("Library pass %d | Appended %d newly eligible movie(s)", pass_id, len(rows))

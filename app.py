@@ -237,7 +237,9 @@ class RadarrClient:
 
     def movies(self):
         rows = self.get("movie")
-        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        if not isinstance(rows, list) or any(
+            not isinstance(row, dict) or type(row.get("id")) is not int or row["id"] <= 0 for row in rows
+        ) or len({row["id"] for row in rows}) != len(rows):
             raise ValueError("Invalid Radarr library response")
         return rows
 
@@ -495,11 +497,11 @@ def was_searched_recently(movie: dict[str, Any], search_cooldown_days: int) -> b
     return last_search_time > min_allowed_search_time
 
 
-def ordered_library(config, client):
+def ordered_library(config, client, library=None):
     ignore_tag = get_tag_id_by_name(config.ignore_tag_name, client.get("tag"))
     earliest = datetime.min.replace(tzinfo=timezone.utc)
     movies = []
-    for movie in client.movies():
+    for movie in client.movies() if library is None else library:
         last = parse_iso_datetime(get_movie_last_search_time(movie))
         added = parse_iso_datetime(get_movie_date_added(movie))
         reason = ineligible_reason(movie, ignore_tag, config.minimum_age_days)
@@ -622,11 +624,11 @@ def upgrade_search(config, client, scan, item, movie):
     return ranked[0][0] if ranked else None, report
 
 
-def upgrade_diagnostics(config, scan, client):
+def upgrade_diagnostics(config, scan, client, library=None):
     if not scan.search_due():
         return
     if scan.library_check_due():
-        library = ordered_library(config, client)
+        library = ordered_library(config, client, library)
         active = scan.active_pass_id()
         if active:
             scan.append_new_movies(active, library)
@@ -635,6 +637,8 @@ def upgrade_diagnostics(config, scan, client):
     item = scan.db.execute("""
         SELECT m.* FROM movies m WHERE m.pass_id=(SELECT max(id) FROM passes)
           AND m.state IN ('pending','deferred')
+          AND NOT EXISTS (SELECT 1 FROM library_removals r
+            WHERE r.mode='upgrade' AND r.pass_id=m.pass_id AND r.movie_id=m.movie_id)
           AND NOT EXISTS (SELECT 1 FROM diagnostics d WHERE d.mode='upgrade'
             AND d.pass_id=m.pass_id AND d.movie_id=m.movie_id AND d.execution='search-only')
         ORDER BY m.position LIMIT 1
@@ -671,6 +675,17 @@ def preview_library(config, client, logger):
         return previous[2] if previous else None
     preview_cache = (scope, now + PASS_RECHECK_SECONDS, movies)
     return movies
+
+
+def refresh_library(scan, client):
+    if scan.library_size_check_due():
+        try:
+            movies = client.movies()
+            scan.reconcile_library(movies, client.movie)
+        except API_ERRORS as error:
+            scan.logger.warning("Library refresh will retry (%s)", type(error).__name__)
+        else:
+            return movies
 
 
 def run_once(config: AppConfig, logger: logging.Logger) -> None:
@@ -712,6 +727,7 @@ def run_once(config: AppConfig, logger: logging.Logger) -> None:
             scan.secrets = tuple(secret for secret in scan.secrets if isinstance(secret, str))
             try:
                 reason = sab.poll()
+                library = refresh_library(scan, client)
                 downloads.reconcile(scan, client, sab, config.allow_radarr_retries)
                 recovery_worker.settle_native(scan, client)
                 try:
@@ -727,9 +743,9 @@ def run_once(config: AppConfig, logger: logging.Logger) -> None:
                     else:
                         recovery_worker.tick(config, scan, client, sab, reason if config.execution == "active" else None)
                 elif config.execution == "search-only":
-                    upgrade_diagnostics(config, scan, client)
+                    upgrade_diagnostics(config, scan, client, library)
                 else:
-                    run_scan(config, client, sab, scan, reason)
+                    run_scan(config, client, sab, scan, reason, library)
             except API_ERRORS as error:
                 scan.status(f"Waiting for Radarr ({type(error).__name__})")
                 raise
@@ -746,26 +762,18 @@ def run_once(config: AppConfig, logger: logging.Logger) -> None:
         logger.info("Another Rescanarr process is using this scan state")
 
 
-def run_scan(config, client, sab, scan, reason):
+def run_scan(config, client, sab, scan, reason, library=None):
     active_pass_id = scan.active_pass_id()
     library_check_due = scan.library_check_due()
     search_due = scan.search_due()
     can_start_pass = active_pass_id is None and not reason and search_due and library_check_due
     if active_pass_id is not None and library_check_due:
         try:
-            movies = ordered_library(config, client)
+            movies = ordered_library(config, client, library)
         except API_ERRORS as error:
             scan.logger.warning("Library refresh will retry (%s)", type(error).__name__)
         else:
             scan.append_new_movies(active_pass_id, movies)
-    elif not can_start_pass and scan.library_size_check_due():
-        try:
-            library_size = len(client.movies())
-        except API_ERRORS as error:
-            scan.logger.warning("Library count will retry (%s)", type(error).__name__)
-        else:
-            with scan.db:
-                scan.remember_library_size(library_size, int(time.time()))
     if scan.awaiting_receipt():
         scan.status("Waiting for Radarr to confirm the previous submission")
         return
@@ -778,7 +786,7 @@ def run_scan(config, client, sab, scan, reason):
 
     item = scan.next_movie()
     if item is None and can_start_pass:
-        scan.snapshot(ordered_library(config, client))
+        scan.snapshot(ordered_library(config, client, library))
         item = scan.next_movie()
     if item is None:
         scan.status("No movie ready for search")
