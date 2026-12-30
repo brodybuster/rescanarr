@@ -107,6 +107,8 @@
 body { margin: 0; background: light-dark(#edf0eb,#141915); color-scheme: light dark; }
 #rescanarr-progress { max-width: 1050px; margin: 16px auto; }
 #rescanarr-progress .empty { margin: 9px 0; color: var(--rp-dim); }
+#rescanarr-progress .post-processing { margin-top: 12px; padding-top: 9px; border-top: 1px solid var(--rp-line); }
+#rescanarr-progress .post-processing h3 { margin: 0; font-size: 14px; font-weight: 700; }
 #rescanarr-progress .queue-summary .pause { color: var(--rp-amber); }
 #rescanarr-progress .pause .dot { background: var(--rp-amber); }
 #rescanarr-progress .worker-time [hidden] { display: none; }

@@ -56,7 +56,9 @@ Rescanarr stores SQLite at `/config/database/rescanarr.sqlite3` inside the conta
 
 ### Dashboard and testing
 
-Open `http://<docker-host>:9898/` on your LAN. Change the host port by editing the left side of `9898:9898` in Compose. Use `127.0.0.1:9898:9898` when an existing local reverse proxy serves the page. The dashboard displays the last queue check, the total SABnzbd queue across all categories, and up to three queue entries. It also shows pass totals, recent confirmed imports, and movies needing attention. Movie titles link to Radarr when the worker has their Radarr slug. Older entries gain links when the worker sees those movies again. The report also links directly to Radarr Queue, Radarr History, and SABnzbd.
+Open `http://<docker-host>:9898/` on your LAN. Change the host port by editing the left side of `9898:9898` in Compose. Use `127.0.0.1:9898:9898` when an existing local reverse proxy serves the page. The dashboard shows the total SABnzbd download and post-processing queues across all categories, with up to three jobs from each queue. Post-processing uses SABnzbd’s read-only history API to display active and queued jobs and their reported stage. Scan eligibility still follows the download queue and its global pause, including SABnzbd’s pause during post-processing when enabled. [SABnzbd history API](https://sabnzbd.org/wiki/configuration/5.2/api#history-output)
+
+The dashboard also shows pass totals, recent confirmed imports, and movies needing attention. Movie titles link to Radarr when the worker has their Radarr slug. Older entries gain links when the worker sees those movies again. The report also links directly to Radarr Queue, Radarr History, and SABnzbd.
 
 The HTTP listener serves only the progress page. It does not serve files from the config directory or make requests on behalf of the browser. The page reloads every minute. A standalone deployment can set `RESCANARR_WEB_PORT=0` to turn off the HTTP listener and keep the HTML file.
 
@@ -81,6 +83,6 @@ git diff --check
 | Whole-library progress, eligibility, and FIFO resumption | `ordered_library`, `ScanState` | Pass snapshot, restart, cooldown, deferred ordering, and dry run |
 | Submission and intended import outcomes | `record_submission`, `reconcile`, `Dashboard.publish` | Lost reply, late receipt, matching and mismatched imports, report output |
 | Minute polling and Compose configuration | `load_config`, `scheduler.main` | Environment-only startup settings, legacy YAML, state directory, reload, and legacy scheduler contract |
-| Read-only dashboard, links, and queue display | `progress_report.py`, `Sabnzbd.read_queue` | Queue status and truncation, HTML escaping, secret redaction, and HTTP file isolation |
+| Read-only dashboard, links, and queue display | `progress_report.py`, `Sabnzbd.read_queue`, `Sabnzbd.read_post_processing` | Download and post-processing status, history isolation, HTML escaping, secret redaction, and HTTP file isolation |
 
 The test suite uses fixtures and temporary state. Live release selection and import depend on the operators’ Radarr and SABnzbd configuration.

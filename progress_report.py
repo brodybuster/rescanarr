@@ -43,6 +43,13 @@ class QueueSnapshot:
     jobs: tuple[QueueJob, ...] = ()
 
 
+@dataclass(frozen=True)
+class PostProcessingSnapshot:
+    checked_at: int
+    total: int | None
+    jobs: tuple[QueueJob, ...] = ()
+
+
 def timestamp(value):
     return datetime.fromtimestamp(value).astimezone().strftime("%b %d, %I:%M %p %Z")
 
@@ -115,6 +122,25 @@ def queue_panel(queue, last_good, sab_url):
     return f'{header}{summary}{jobs}<div class="queue-note">{sample}All categories · Checked {checked}</div>'
 
 
+def post_processing_panel(snapshot):
+    heading = '<h3>Post-processing</h3>'
+    if not isinstance(snapshot, PostProcessingSnapshot):
+        return heading + '<p class="empty">Waiting for the first check.</p>'
+    checked = timestamp(snapshot.checked_at)
+    if snapshot.total is None:
+        return heading + f'<p class="empty">Post-processing queue unavailable.</p><div class="queue-note">Checked {checked}</div>'
+    total = snapshot.total
+    count = f'{total:,} job{"s" if total != 1 else ""}'
+    header = f'<div class="section-heading">{heading}<span class="section-count">{count}</span></div>'
+    if snapshot.jobs:
+        jobs = '<ul class="job-list">' + ''.join(queue_job(job) for job in snapshot.jobs) + '</ul>'
+    else:
+        message = 'Job details unavailable.' if total else 'Post-processing queue is empty.'
+        jobs = f'<p class="empty">{message}</p>'
+    sample = f'Showing {len(snapshot.jobs)} of {total} jobs · ' if len(snapshot.jobs) and len(snapshot.jobs) < total else ''
+    return f'{header}{jobs}<div class="queue-note">{sample}Checked {checked}</div>'
+
+
 def pass_panel(latest, counts, dry_run):
     if not latest:
         message = "Previewing selection. No searches or grabs are submitted." if dry_run else "Waiting for the first library snapshot."
@@ -151,7 +177,8 @@ class Dashboard:
         self.last_good_queue = None
         self.queue_url = None
 
-    def publish(self, config, queue, status, latest=None, counts=None, attention=(), imports=(), next_movie=None):
+    def publish(self, config, queue, status, latest=None, counts=None, attention=(), imports=(), next_movie=None,
+                post_processing=None):
         counts = counts or {}
         if not isinstance(queue, QueueSnapshot):
             queue = None
@@ -197,7 +224,10 @@ class Dashboard:
   </section>
   <div class="overview">
     <section class="surface pass">{pass_panel(latest, counts, config.dry_run)}</section>
-    <section class="surface queue">{queue_panel(queue, self.last_good_queue, sab)}</section>
+    <section class="surface queue">
+      {queue_panel(queue, self.last_good_queue, sab)}
+      <section class="post-processing">{post_processing_panel(post_processing)}</section>
+    </section>
   </div>
   <section class="surface outcomes"><h2>Needs attention</h2>{outcome_list((row for row in attention if row["state"] in REVIEW), radarr, "No failures or unresolved movies.")}</section>
   <section class="surface outcomes"><h2>Tracking downloads</h2>{outcome_list((row for row in attention if row["state"] in TRACKING), radarr, "No grabs awaiting confirmation or import.")}</section>

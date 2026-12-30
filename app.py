@@ -16,7 +16,7 @@ import requests
 import yaml
 
 from logging_setup import setup_application_logger
-from progress_report import DASHBOARD, QueueJob, QueueSnapshot
+from progress_report import DASHBOARD, PostProcessingSnapshot, QueueJob, QueueSnapshot
 from scan_state import ScanState, posting_key
 
 CONFIG_PATH = Path("/config/config.yaml")
@@ -309,6 +309,21 @@ class Sabnzbd:
         self.key_file = key_file
         self.key = key
         self.snapshot = None
+        self.post_processing = None
+
+    def read_key(self):
+        return self.key or (self.key_file.read_text(encoding="utf-8").strip() if self.key_file else "")
+
+    def api_request(self, mode, key, timeout):
+        return requests.get(
+            self.url, params={"mode": mode, "output": "json", "limit": 3, "apikey": key},
+            timeout=timeout, allow_redirects=False,
+        )
+
+    def poll(self):
+        reason = self.wait_reason()
+        self.post_processing = self.read_post_processing()
+        return reason
 
     def wait_reason(self):
         self.snapshot = self.read_queue()
@@ -317,16 +332,13 @@ class Sabnzbd:
     def read_queue(self):
         checked_at = int(time.time())
         try:
-            key = self.key or (self.key_file.read_text(encoding="utf-8").strip() if self.key_file else "")
+            key = self.read_key()
         except (OSError, UnicodeError):
             return QueueSnapshot(checked_at, "SABnzbd API key file is unreadable")
         if not re.fullmatch(r"[A-Za-z0-9]{32}", key):
             return QueueSnapshot(checked_at, "SABnzbd requires the full API key")
         try:
-            response = requests.get(
-                self.url, params={"mode": "queue", "output": "json", "limit": 3, "apikey": key},
-                timeout=10, allow_redirects=False,
-            )
+            response = self.api_request("queue", key, timeout=10)
             if response.status_code != 200:
                 return QueueSnapshot(checked_at, f"SABnzbd queue returned HTTP {response.status_code}")
             payload = response.json()
@@ -353,6 +365,36 @@ class Sabnzbd:
         except API_ERRORS + (AttributeError,):
             # Request exceptions can contain the authenticated URL.
             return QueueSnapshot(checked_at, "Could not verify the SABnzbd queue")
+
+    def read_post_processing(self):
+        checked_at = int(time.time())
+        unavailable = PostProcessingSnapshot(checked_at, None)
+        try:
+            key = self.read_key()
+            if not re.fullmatch(r"[A-Za-z0-9]{32}", key):
+                return unavailable
+            response = self.api_request("history", key, timeout=3)
+            if response.status_code != 200:
+                return unavailable
+            payload = response.json()
+            if "error" in payload or payload.get("status") is False:
+                return unavailable
+            history = payload["history"]
+            total, slots = history["ppslots"], history["slots"]
+            if type(total) is not int or total < 0 or not isinstance(slots, list):
+                return unavailable
+            # SABnzbd prepends active and queued post-processing to ordinary history.
+            rows = slots[:min(total, 3)]
+            if any(not isinstance(row, dict) for row in rows):
+                return unavailable
+            jobs = tuple(QueueJob(
+                str(row.get("name") or row.get("nzb_name") or "Unnamed job"),
+                str(row.get("category") or "Default"), str(row.get("status") or "Unknown"), None, "",
+            ) for row in rows if str(row.get("status", "")).casefold() not in {"completed", "failed"})
+            return PostProcessingSnapshot(checked_at, total, jobs)
+        except API_ERRORS + (OSError, AttributeError):
+            # The history request URL contains the key and must stay out of the report and logs.
+            return unavailable
 
 
 def get_tag_id_by_name(tag_name: str, tags: list[dict[str, Any]]) -> Optional[int]:
@@ -461,7 +503,7 @@ def process_movie(config, client, sab, scan, item):
         return
     scan.begin_search(item, POLL_SECONDS)
     scan.status("Searching Radarr")
-    DASHBOARD.publish(config, sab.snapshot, **scan.report_data())
+    publish_progress(config, sab, **scan.report_data())
     release = client.find_release(movie_id)
     if release is None:
         scan.mark(item, "no_upgrade", "Radarr returned no suitable release")
@@ -504,14 +546,18 @@ def process_movie(config, client, sab, scan, item):
     scan.status("Waiting for Radarr to confirm the previous submission")
 
 
+def publish_progress(config, sab, **report):
+    DASHBOARD.publish(config, sab.snapshot, post_processing=sab.post_processing, **report)
+
+
 def run_once(config: AppConfig, logger: logging.Logger) -> None:
     client = RadarrClient(config.radarr_url, config.api_key, config.request_timeout)
     sab = Sabnzbd(config.sabnzbd_url, config.sabnzbd_api_key_file, config.sabnzbd_api_key)
     if config.dry_run:
-        reason = sab.wait_reason()
+        reason = sab.poll()
         if reason:
             logger.info("[DRY RUN] Waiting | %s", reason)
-            DASHBOARD.publish(config, sab.snapshot, status=reason)
+            publish_progress(config, sab, status=reason)
             return
         item = ScanState.preview(config.state_dir, config.radarr_url)
         if item is None:
@@ -519,11 +565,11 @@ def run_once(config: AppConfig, logger: logging.Logger) -> None:
                          if reason is None), None)
         if item:
             logger.info("[DRY RUN] Would search movie %s | %s", *item[:2])
-            DASHBOARD.publish(config, sab.snapshot, status="Would search the next movie",
-                              next_movie={"title": item[1], "title_slug": item[2]})
+            publish_progress(config, sab, status="Would search the next movie",
+                             next_movie={"title": item[1], "title_slug": item[2]})
         else:
             logger.info("[DRY RUN] No eligible movie")
-            DASHBOARD.publish(config, sab.snapshot, status="No eligible movie")
+            publish_progress(config, sab, status="No eligible movie")
         return
 
     config.state_dir.mkdir(parents=True, exist_ok=True)
@@ -540,11 +586,11 @@ def run_once(config: AppConfig, logger: logging.Logger) -> None:
                 scan.status(f"Waiting for Radarr ({type(error).__name__})")
                 raise
             finally:
-                DASHBOARD.publish(config, sab.snapshot, **scan.report_data())
+                publish_progress(config, sab, **scan.report_data())
 
 
 def run_scan(config, client, sab, scan):
-    reason = sab.wait_reason()
+    reason = sab.poll()
     reconcile(scan, client)
     if scan.awaiting_receipt():
         scan.status("Waiting for Radarr to confirm the previous submission")

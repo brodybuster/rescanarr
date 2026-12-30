@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Show queued and active SABnzbd post-processing jobs alongside the download queue.
+
 ## 0.3.0 (2026-12-30)
 
 - Replace timed batches with one-movie searches gated by SABnzbd’s full, unpaused download queue.

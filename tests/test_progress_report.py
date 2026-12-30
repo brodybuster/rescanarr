@@ -8,7 +8,7 @@ from urllib.request import Request, urlopen
 from unittest.mock import patch
 
 import app
-from progress_report import Dashboard, QueueJob, QueueSnapshot
+from progress_report import Dashboard, PostProcessingSnapshot, QueueJob, QueueSnapshot
 from scan_state import ScanState
 
 
@@ -67,6 +67,23 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
         self.assertIn("Queue unavailable", html)
         self.assertIn("Last successful check", html)
         self.assertNotIn("4 jobs", html)
+
+    def test_post_processing_status_and_jobs_have_their_own_panel(self):
+        dashboard = Dashboard()
+        queue = QueueSnapshot(1800000000, "SABnzbd downloads are paused", total=0, paused=True)
+        post_processing = PostProcessingSnapshot(1800000001, 4, (
+            QueueJob("Current <movie>", "movies", "Extracting", None, ""),
+        ))
+        dashboard.publish(self.config, queue, "Waiting", post_processing=post_processing)
+        html = dashboard.page.decode()
+        self.assertIn("Download queue is empty", html)
+        self.assertIn("Post-processing", html)
+        self.assertIn("Current &lt;movie&gt;", html)
+        self.assertIn("Extracting", html)
+        self.assertIn("Showing 1 of 4 jobs", html)
+
+        dashboard.publish(self.config, queue, "Waiting", post_processing=PostProcessingSnapshot(1800000060, 0))
+        self.assertIn("Post-processing queue is empty", dashboard.page.decode())
 
     def test_web_server_serves_progress_and_does_not_serve_config_files(self):
         (self.path / "config.yaml").write_text("private-host-settings")

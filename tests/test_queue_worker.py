@@ -32,6 +32,27 @@ def movie(movie_id=1, **changes):
 
 
 class SabnzbdTests(unittest.TestCase):
+    def test_post_processing_uses_history_prefix_and_never_changes_download_gate(self):
+        sab = app.Sabnzbd("http://sab.test", None, "a" * 32)
+        queue = Mock(status_code=200)
+        queue.json.return_value = {"queue": {"paused": False, "slots": [], "noofslots_total": 0}}
+        history = Mock(status_code=200)
+        history.json.return_value = {"history": {"ppslots": 2, "slots": [
+            {"name": "Current", "category": "movies", "status": "Extracting", "loaded": True},
+            {"name": "Waiting", "category": "tv", "status": "Queued", "loaded": False},
+            {"name": "Archived result", "category": "movies", "status": "Completed"},
+        ]}}
+        with patch("app.requests.get", side_effect=[queue, history, queue, requests.Timeout(), queue]) as get:
+            self.assertIsNone(sab.poll())
+            self.assertEqual(sab.post_processing.total, 2)
+            self.assertEqual([(job.title, job.status) for job in sab.post_processing.jobs],
+                             [("Current", "Extracting"), ("Waiting", "Queued")])
+            self.assertIsNone(sab.poll())
+            self.assertIsNone(sab.post_processing.total)
+            self.assertIsNone(sab.wait_reason())
+            self.assertEqual([call.kwargs["params"]["mode"] for call in get.call_args_list],
+                             ["queue", "history", "queue", "history", "queue"])
+
     def test_full_queue_contract(self):
         with tempfile.TemporaryDirectory() as folder:
             key = Path(folder) / "key"
@@ -96,6 +117,7 @@ class WorkerTests(unittest.TestCase):
         self.client.download_history.return_value = []
         self.client.find_release.return_value = RELEASE
         self.sab.wait_reason.return_value = None
+        self.sab.poll.side_effect = lambda: self.sab.wait_reason()
 
     def tick(self, advance=0, **changes):
         self.clock.return_value += advance
