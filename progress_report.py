@@ -193,7 +193,7 @@ class Dashboard:
         next_title = movie_link(next_movie, radarr) if next_movie else "None"
         movie_label = "Current movie" if status == "Searching Radarr" else "Next movie"
         mode = "Dry run" if config.dry_run else "Upgrade worker"
-        overview = "overview preview" if config.dry_run else "overview"
+        pass_class = "surface pass pass-summary" if config.dry_run or latest is None else "surface pass"
         pass_time = f'Upgrade pass {latest["id"]} · Started {timestamp(latest["started_at"])}' if latest else mode
         library = f'<p>Radarr library · <strong>{library_size:,}</strong> movies</p>' if library_size is not None else ""
         if queue:
@@ -225,8 +225,8 @@ class Dashboard:
     <div class="worker-message"><strong>{escape(status)}</strong><p>{movie_label} {next_title}</p></div>
     <div class="worker-time"><span>Last checked</span><strong>{check_time}</strong><span id="rescanarr-stale" hidden>Update overdue</span></div>
   </section>
-  <div class="{overview}">
-    <section class="surface pass">{pass_panel(latest, counts, config.dry_run)}</section>
+  <div class="overview">
+    <section class="{pass_class}">{pass_panel(latest, counts, config.dry_run)}</section>
     <section class="surface queue">
       {queue_panel(queue, self.last_good_queue, sab)}
       <section class="post-processing">{post_processing_panel(post_processing)}</section>

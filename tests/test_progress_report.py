@@ -2,6 +2,7 @@ import logging
 import sqlite3
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -60,7 +61,7 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
         self.assertIn("<h2>Rescanarr recent imports</h2>", html)
         self.assertIn("<h2>Rescanarr downloads</h2>", html)
         self.assertIn("<h2>Rescanarr needs attention</h2>", html)
-        self.assertIn('<div class="overview preview">', html)
+        self.assertIn('<section class="surface pass pass-summary">', html)
         self.assertIn("<h2>Dry-run preview</h2>", html)
         self.assertNotIn("<h2>Current pass</h2>", html)
         self.assertNotIn(ENV["SABNZBD_API_KEY"], html)
@@ -73,6 +74,21 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
         self.assertIn("Queue unavailable", html)
         self.assertIn("Last successful check", html)
         self.assertNotIn("4 jobs", html)
+
+    def test_normal_mode_shows_compact_waiting_state_and_full_pass_details(self):
+        dashboard = Dashboard()
+        config = replace(self.config, dry_run=False)
+        dashboard.publish(config, None, "Waiting")
+        html = dashboard.page.decode()
+        self.assertIn('<section class="surface pass pass-summary"><h2>Current pass</h2>', html)
+        self.assertIn("Waiting for the first library snapshot", html)
+
+        dashboard.publish(config, None, "Searching", latest={"id": 1, "started_at": 1800000000},
+                          counts={"pending": 80, "no_upgrade": 20})
+        html = dashboard.page.decode()
+        self.assertIn('<section class="surface pass"><h2>Current pass</h2>', html)
+        self.assertIn("of 100 eligible movies processed", html)
+        self.assertIn('max="100" value="20"', html)
 
     def test_post_processing_status_and_jobs_have_their_own_panel(self):
         dashboard = Dashboard()

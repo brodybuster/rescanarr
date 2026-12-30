@@ -48,12 +48,9 @@
   #rescanarr-progress .worker p { font-size: 12px; margin-top: 2px; }
   #rescanarr-progress .worker a { color: inherit; font-weight: 650; text-decoration: underline; text-underline-offset: 2px; }
   #rescanarr-progress .worker-time { display: grid; text-align: right; align-self: center; font-size: 12px; white-space: nowrap; }
-  #rescanarr-progress .overview { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px; }
-  #rescanarr-progress .overview .pass { flex: 1 1 16rem; }
-  #rescanarr-progress .overview .queue { flex: 2 1 max-content; max-width: 100%; }
-  #rescanarr-progress .overview.preview { display: grid; grid-template-columns: minmax(0,1fr); }
-  #rescanarr-progress .overview.preview .pass { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; padding-block: 10px; }
-  #rescanarr-progress .overview.preview .pass .empty { margin: 0; }
+  #rescanarr-progress .overview { display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; }
+  #rescanarr-progress .pass-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; }
+  #rescanarr-progress .pass-summary .empty { margin: 0; }
   #rescanarr-progress .surface { min-width: 0; background: var(--rp-surface); border: 1px solid var(--rp-line); border-radius: 11px; padding: 15px 17px; }
   #rescanarr-progress h2 { font-size: 16px; font-weight: 710; letter-spacing: -.025em; }
   #rescanarr-progress .section-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; }
@@ -68,7 +65,7 @@
   #rescanarr-progress progress::-moz-progress-bar { background: var(--rp-green); border-radius: 8px; }
   #rescanarr-progress :is(.pass-note,.queue-note,.queued,.section-count) { color: var(--rp-dim); font-size: 12px; }
   #rescanarr-progress .pass-note { margin-top: 4px; }
-  #rescanarr-progress .pass-counts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px 12px; padding-top: 9px; margin-top: 10px; border-top: 1px solid var(--rp-line); }
+  #rescanarr-progress .pass-counts { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,9.5rem),1fr)); gap: 8px 18px; padding-top: 9px; margin-top: 10px; border-top: 1px solid var(--rp-line); }
   #rescanarr-progress .pass-counts div { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   #rescanarr-progress .pass-counts dt { font-size: 12px; color: var(--rp-dim); }
   #rescanarr-progress .pass-counts dd { font-weight: 710; }
@@ -101,7 +98,6 @@
   #rescanarr-progress .outcome-tag.failure-text { background: var(--rp-red-fill); }
   #rescanarr-progress .outcome-tag.positive { background: var(--rp-green-fill); }
   @media (max-width: 580px) {
-    #rescanarr-progress .overview :is(.pass,.queue) { flex-basis: 100%; }
     #rescanarr-progress .job-progress { flex-wrap: wrap; }
     #rescanarr-progress .topbar { padding-left: 15px; }
     #rescanarr-progress .worker { padding-inline: 10px; gap: 8px; }

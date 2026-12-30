@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.6 (2026-12-30)
+
+- Stack the pass and SABnzbd queues at full width in normal mode and keep the first-snapshot waiting state compact.
+
 ## 0.3.5 (2026-12-30)
 
 - Refresh Radarr’s library about once an hour and append eligible movies to the active pass without resetting its progress.
