@@ -6,19 +6,18 @@ import tempfile
 import unittest
 from contextlib import closing
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
-from xml.etree import ElementTree
 
 import requests
 
 import app
 from downloads import classify
 from library_state import posting_key
-from migration import migrate
-from outcome_notes import rebuild
+from migration import ATTEMPT_COLUMNS, MOVIE_COLUMNS, migrate, read_source
 from progress_report import Dashboard
 from recovery_worker import initialize, recovery_status
 from release_policy import evaluate
@@ -254,6 +253,53 @@ class RecoveryWorkerTests(unittest.TestCase):
             self.assertEqual(recovery_status(scan.db, 1)["successful"], 1)
         self.radarr.override.assert_not_called()
 
+    def test_manual_import_after_failed_download_survives_restart_without_outcome_files(self):
+        self.initialize()
+        self.tick()
+        self.radarr.movie_history.return_value = [self.grab()]
+        self.radarr.download_history.return_value = [self.event(kind="downloadFailed", message="Unpacking failed")]
+        self.tick(60)
+        outcomes = self.config.report_dir / "outcomes"
+        self.assertFalse(outcomes.exists())
+        with self.database() as scan:
+            before = json_report(scan.db, "recovery")["passes"][0]["movies"][0]
+            self.assertEqual(before["outcome"], "post_processing_failed")
+            self.assertEqual(before["attempts"][0]["download_id"], "SAB_1")
+            self.assertEqual(before["original_filename"], CURRENT["relativePath"])
+
+        import_time = datetime.fromtimestamp(self.now.return_value + 120, timezone.utc).isoformat()
+        manual = dict(self.event("MANUAL_NZB", fileId=18), date=import_time)
+
+        def history(path, **query):
+            return [manual] if path == "history/since" else self.get(path, **query)
+
+        self.movie["movieFileId"] = 18
+        self.radarr.get.side_effect = history
+        self.tick(900, mode="upgrade", execution="search-only")
+        self.tick(60)
+        self.radarr.override.assert_called_once()
+        self.assertFalse(outcomes.exists())
+        with self.database() as scan:
+            report = json_report(scan.db, "recovery")["passes"][0]
+            after = report["movies"][0]
+            self.assertEqual(report["successful"], 1)
+            self.assertEqual(after["outcome"], "radarr_download_succeeded")
+            self.assertEqual(after["import_verification"], "intended_movie")
+            self.assertEqual(after["attempts"], before["attempts"])
+            self.assertEqual(after["original_filename"], before["original_filename"])
+            self.assertEqual(after["native_retry_history"][-1]["download_id"], "MANUAL_NZB")
+
+    def test_worker_leaves_existing_outcome_files_in_place(self):
+        self.initialize()
+        legacy = self.config.report_dir / "outcomes" / "failed" / "Movie.nfo"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_bytes(b"existing outcome")
+        self.radarr.releases.return_value = []
+        self.tick()
+        self.tick(60)
+        self.assertEqual(legacy.read_bytes(), b"existing outcome")
+        self.assertEqual(list(legacy.parent.parent.rglob("*.nfo")), [legacy])
+
     def test_queue_failure_waits_for_a_specific_sab_reason_before_fallback(self):
         self.initialize()
         self.tick()
@@ -391,26 +437,22 @@ class MigrationAndRankingTests(unittest.TestCase):
         self.assertEqual(first["diagnostics_availability"], "historical_candidate_metadata_unavailable")
         self.assertIsNone(first["attempts"][0]["imported_movie_id"])
         self.assertEqual(first["original_filename"], "Movie [original].mkv")
-        path = rebuild(self.scan.db, self.folder, 1) / "successful" / "Movie [original].nfo"
-        self.assertEqual(ElementTree.parse(path).findtext("recovery/status"), "download_succeeded")
-        first_bytes = path.read_bytes()
-        rebuild(self.scan.db, self.folder, 1)
-        self.assertEqual(path.read_bytes(), first_bytes)
-
-    def test_rebuild_retracts_an_owned_note_after_a_requeue(self):
-        migrate(self.scan.db, self.source, self.destination)
-        root = rebuild(self.scan.db, self.folder, 1)
-        old = root / "successful" / "Movie [original].nfo"
-        self.assertTrue(old.is_file())
-        foreign = root / "failed" / "Movie [original].nfo"
-        foreign.write_text("<movie><radarrid>999</radarrid></movie>")
-        self.scan.db.execute("UPDATE recovery_movies SET state='pending' WHERE id=3")
-        self.scan.db.commit()
+        self.assertEqual((first["movie_id"], first["title"], first["year"], first["outcome"], first["file_score"]),
+                         (3, "Movie", 2000, "download_succeeded", 100))
+        self.assertFalse((self.folder / "outcomes").exists())
+        source = read_source(self.source)
         with closing(ScanState(self.folder, "http://radarr.test", logging.getLogger())) as restarted:
-            rebuild(restarted.db, self.folder, 1)
-            rebuild(restarted.db, self.folder, 1)
-        self.assertFalse(old.exists())
-        self.assertTrue(foreign.is_file())
+            for table, columns, original in (
+                ("recovery_movies", MOVIE_COLUMNS, "movies"),
+                ("download_attempts", ATTEMPT_COLUMNS, "recovery"),
+                ("recovery_files", ("movie_id", "basename"), "source_files"),
+            ):
+                rows = restarted.db.execute(f"SELECT {','.join(columns)} FROM {table} ORDER BY 1")
+                self.assertEqual([tuple(row) for row in rows], source[original])
+            saved = json_report(restarted.db, "recovery")
+            self.assertEqual(saved, report)
+            attempt = saved["passes"][0]["movies"][0]["attempts"][0]
+            self.assertEqual(tuple(attempt[field] for field in ATTEMPT_COLUMNS), source["recovery"][0])
 
     def test_unknown_source_columns_refused_before_import(self):
         with sqlite3.connect(self.source) as source:

@@ -12,7 +12,6 @@ from pathlib import Path
 from app import CONFIG_PATH, RadarrClient, load_config
 from library_state import sanitize, state_lock
 from migration import migrate
-from outcome_notes import rebuild
 from recovery_worker import initialize, latest_pass, recovery_status
 from reporting import ATTEMPT_CSV, MOVIE_CSV, json_report, open_report
 from scan_state import ScanState
@@ -27,7 +26,7 @@ def arguments():
     migration = operations.add_parser("migrate")
     migration.add_argument("--source", type=Path, required=True)
     operations.add_parser("init")
-    for name in ("status", "report", "attempt-report", "rebuild-nfos", "retry-errors"):
+    for name in ("status", "report", "attempt-report", "retry-errors"):
         command = operations.add_parser(name)
         command.add_argument("--pass-id", type=int)
     export = commands.add_parser("diagnostics")
@@ -90,18 +89,15 @@ def main():
             print(f"Initialized recovery pass {initialize(scan.db, client.movies(), secrets)}")
         else:
             pass_id = resolve_pass(scan.db, args.pass_id)
-            if args.operation == "rebuild-nfos":
-                print(rebuild(scan.db, config.report_dir, pass_id))
-            else:
-                if pass_id != resolve_pass(scan.db, None):
-                    raise ValueError("Only the latest recovery pass can retry search errors")
-                with scan.db:
-                    rows = scan.db.execute("""
-                        UPDATE recovery_movies SET state='pending',attempts=0 WHERE pass_id=? AND state='error'
-                    """, (pass_id,)).rowcount
-                    if rows:
-                        scan.db.execute("UPDATE recovery_passes SET completed_at=NULL WHERE id=?", (pass_id,))
-                print(f"Requeued {rows} recovery search errors")
+            if pass_id != resolve_pass(scan.db, None):
+                raise ValueError("Only the latest recovery pass can retry search errors")
+            with scan.db:
+                rows = scan.db.execute("""
+                    UPDATE recovery_movies SET state='pending',attempts=0 WHERE pass_id=? AND state='error'
+                """, (pass_id,)).rowcount
+                if rows:
+                    scan.db.execute("UPDATE recovery_passes SET completed_at=NULL WHERE id=?", (pass_id,))
+            print(f"Requeued {rows} recovery search errors")
 
 
 if __name__ == "__main__":

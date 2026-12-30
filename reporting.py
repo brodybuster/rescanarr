@@ -10,6 +10,9 @@ from recovery_worker import recovery_status
 SCHEMA_VERSION = 1
 DOWNLOAD_FAILURES = ("failed", "download_failed", "articles_unavailable", "post_processing_failed")
 POSTING_FAILURES = ("nzb_unavailable", "indexer_fetch_failed")
+UPGRADE_REVIEW_STATES = ("submission_unknown", "import_unconfirmed", "search_error", "imported_elsewhere", "failed")
+REVIEW_CATEGORIES = {"download_failure", "posting_failure", "no_eligible_release", "no_search_results",
+                     "search_error", "unresolved", "incorrect_movie_import", "exhausted_candidates", "other_review"}
 INELIGIBLE = ("no_upgrade", "No search results returned", "No eligible candidate returned",
               "No untried eligible candidate")
 UNRESOLVED_OUTCOMES = ("radarr_replacement_status_unknown", "radarr_replacement_failed_needs_review",
@@ -49,6 +52,95 @@ def open_report(directory, radarr_url):
         yield db if source and source[0] == radarr_url and ready else None
 
 
+def dashboard_searches(db, mode):
+    if mode == "upgrade":
+        return db.execute("""
+            SELECT movie_id,title,title_slug,year,searched_at AS recorded_at,result
+            FROM recent_searches ORDER BY searched_at DESC,movie_id DESC LIMIT 10
+        """).fetchall()
+    return db.execute("""
+        WITH checks AS (
+            SELECT m.id AS movie_id,m.title,m.year,d.searched_at AS recorded_at,d.outcome AS result,
+                   0 AS historical,m.pass_id,d.id AS sequence
+            FROM diagnostics d JOIN recovery_movies m ON m.pass_id=d.pass_id AND m.id=d.movie_id
+            WHERE d.mode='recovery' AND d.outcome!='ineligible'
+            UNION ALL
+            SELECT m.id,m.title,m.year,unixepoch(m.checked_at),m.outcome,1,m.pass_id,0
+            FROM recovery_movies m JOIN recovery_migration migrated ON migrated.pass_id=m.pass_id
+            WHERE m.release_count IS NOT NULL AND unixepoch(m.checked_at) IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM diagnostics d WHERE d.mode='recovery'
+                  AND d.pass_id=m.pass_id AND d.movie_id=m.id AND d.outcome!='ineligible')
+        ), latest AS (
+            SELECT *,row_number() OVER (
+                PARTITION BY movie_id ORDER BY recorded_at DESC,historical,pass_id DESC,sequence DESC
+            ) AS rank FROM checks
+        )
+        SELECT movie_id,title,NULL AS title_slug,year,recorded_at,result,historical
+        FROM latest WHERE rank=1 ORDER BY recorded_at DESC,movie_id DESC LIMIT 10
+    """).fetchall()
+
+
+def dashboard_downloads(db):
+    states = (*ACTIVE, *UNRESOLVED)
+    placeholders = ",".join("?" for _ in states)
+    return db.execute(f"""
+        SELECT a.mode,a.pass_id,a.movie_id,coalesce(u.title,r.title,a.title) AS title,
+               u.title_slug,r.year,a.updated_at AS recorded_at,a.state,a.detail,a.download_id
+        FROM download_attempts a
+        LEFT JOIN movies u ON a.mode='upgrade' AND u.pass_id=a.pass_id AND u.movie_id=a.movie_id
+        LEFT JOIN recovery_movies r ON a.mode='recovery' AND r.pass_id=a.pass_id AND r.id=a.movie_id
+        WHERE a.state IN ({placeholders})
+        ORDER BY (a.state IN ({','.join('?' for _ in ACTIVE)})) DESC,a.updated_at DESC,a.mode,a.pass_id DESC,a.id DESC
+    """, (*states, *ACTIVE)).fetchall()
+
+
+def dashboard_imports(db, mode):
+    if mode == "upgrade":
+        return db.execute("""
+            SELECT title,title_slug,NULL AS year,changed_at AS recorded_at
+            FROM movies WHERE state='imported' ORDER BY changed_at DESC,pass_id DESC,movie_id DESC LIMIT 30
+        """).fetchall()
+    return db.execute("""
+        SELECT m.title,NULL AS title_slug,m.year,
+               CASE WHEN m.outcome='radarr_download_succeeded'
+                    THEN coalesce(e.recorded_at,unixepoch(m.checked_at))
+                    ELSE a.updated_at END AS recorded_at,
+               CASE WHEN m.outcome='radarr_download_succeeded' THEN e.download_id
+                    ELSE a.download_id END AS download_id
+        FROM recovery_movies m
+        LEFT JOIN download_attempts a ON a.mode='recovery' AND a.pass_id=m.pass_id AND a.movie_id=m.id
+             AND a.id=(SELECT max(id) FROM download_attempts WHERE mode='recovery'
+                       AND pass_id=m.pass_id AND movie_id=m.id AND state='download_succeeded'
+                       AND (imported_movie_id=m.id OR (imported_movie_id IS NULL AND detail IN
+                            ('Matching Radarr import event','Radarr confirmed the import for this movie'))))
+        LEFT JOIN retry_events e ON e.pass_id=m.pass_id AND e.movie_id=m.id
+             AND e.id=(SELECT max(id) FROM retry_events WHERE pass_id=m.pass_id AND movie_id=m.id
+                       AND detail='radarr_download_succeeded')
+        WHERE m.outcome='radarr_download_succeeded' OR (m.outcome='download_succeeded' AND a.id IS NOT NULL)
+        ORDER BY recorded_at DESC,m.pass_id DESC,m.id DESC LIMIT 30
+    """).fetchall()
+
+
+def needs_review(mode, state, group):
+    if mode == "upgrade":
+        return state in UPGRADE_REVIEW_STATES
+    return state not in ("pending", "searching", "waiting_radarr") and group in REVIEW_CATEGORIES
+
+
+def recovery_review_count(db, pass_id):
+    rows = db.execute("""
+        SELECT m.state,m.outcome,a.state,count(*)
+        FROM recovery_movies m
+        LEFT JOIN download_attempts a ON a.mode='recovery' AND a.pass_id=m.pass_id AND a.movie_id=m.id
+            AND a.id=(SELECT max(id) FROM download_attempts WHERE mode='recovery'
+                      AND pass_id=m.pass_id AND movie_id=m.id)
+        WHERE m.pass_id=? AND m.state NOT IN ('pending','searching','waiting_radarr')
+        GROUP BY m.state,m.outcome,a.state
+    """, (pass_id,))
+    return sum(count for state, outcome, latest, count in rows
+               if needs_review("recovery", state, category(state, outcome, latest, ())))
+
+
 def summaries(db, mode=None, pass_id=None):
     if db is None:
         return []
@@ -63,7 +155,8 @@ def summaries(db, mode=None, pass_id=None):
             total = sum(states.values())
             result.append(dict(row, pass_id=row["id"], mode="upgrade", total=total, processed=total - remaining,
                                remaining=remaining, outstanding=outstanding, successful=states.get("imported", 0),
-                               states=states, status="in_progress" if remaining or outstanding else "complete"))
+                               states=states, needs_review=sum(states.get(state, 0) for state in UPGRADE_REVIEW_STATES),
+                               status="in_progress" if remaining else "reconciling" if outstanding else "complete"))
     if mode in (None, "recovery"):
         for row in db.execute("SELECT * FROM recovery_passes ORDER BY id DESC"):
             if pass_id is not None and row["id"] != pass_id:
@@ -73,13 +166,11 @@ def summaries(db, mode=None, pass_id=None):
                                status=("complete" if row["completed_at"] is not None else
                                        "reconciling" if not stats["remaining"] and stats["outstanding"] else
                                        "in_progress"),
-                               late_reconciliation="enabled"))
+                               needs_review=recovery_review_count(db, row["id"]), late_reconciliation="enabled"))
     return result
 
 
-def category(movie, attempts, searches):
-    state, outcome = movie["state"], movie.get("outcome")
-    latest = attempts[-1]["state"] if attempts else None
+def category(state, outcome, latest, searches):
     if outcome in SUCCESS or state in SUCCESS:
         return "verified_import"
     if state == "waiting_radarr":
@@ -155,7 +246,7 @@ def report_movies(db, mode, pass_id, movie_id=None, outcome=None, unsuccessful=F
         retries = [dict(retry) for retry in db.execute("""
             SELECT recorded_at,state,detail,download_id FROM retry_events WHERE pass_id=? AND movie_id=? ORDER BY id
         """, (pass_id, key))] if mode == "recovery" else []
-        group = category(movie, attempts, searches)
+        group = category(movie["state"], movie.get("outcome"), attempts[-1]["state"] if attempts else None, searches)
         if unsuccessful and group in ("verified_import", "search_pending", "outstanding", "native_retry",
                                       "candidate_found", "excluded"):
             continue
@@ -171,7 +262,7 @@ def report_movies(db, mode, pass_id, movie_id=None, outcome=None, unsuccessful=F
         movie.update(
             year=movie.get("year", latest.get("year")), original_filename=movie.get("original_filename") or
             latest.get("original_filename"), installed=installed, searches=searches, attempts=attempts,
-            native_retry_history=retries, category=group,
+            native_retry_history=retries, category=group, needs_review=needs_review(mode, movie["state"], group),
             diagnostics_availability=("captured" if any("candidates" in entry for entry in searches)
                                       else "historical_candidate_metadata_unavailable" if movie.get("checked_at")
                                       else "no_candidate_metadata_recorded"),

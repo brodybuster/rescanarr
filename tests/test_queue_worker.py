@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 import requests
 
 import app
+from reporting import dashboard_searches
 import scheduler
 from scan_state import ScanState
 
@@ -265,7 +266,7 @@ class WorkerTests(unittest.TestCase):
                 scan.record_recent_search(movie(movie_id), "No suitable upgrade")
             self.clock.return_value += 60
             scan.record_recent_search(movie(11), "Suitable release found")
-            results = scan.report_data()["searches"]
+            results = dashboard_searches(scan.db, "upgrade")
         self.assertEqual([row["movie_id"] for row in results], list(range(11, 1, -1)))
         self.assertEqual(results[0]["result"], "Suitable release found")
 
@@ -383,6 +384,32 @@ class ConfigAndScheduleTests(unittest.TestCase):
                 with self.subTest(key=key), patch.dict("os.environ", {key: value}):
                     with self.assertRaisesRegex(ValueError, key):
                         app.load_config(directory)
+
+    def test_operator_defaults_and_credential_sources(self):
+        values = {
+            "RADARR_URL": "http://radarr:7878",
+            "RADARR_API_KEY": "fixture",
+            "SABNZBD_URL": "http://sabnzbd:8080",
+            "SABNZBD_API_KEY": "f" * 32,
+        }
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", values, clear=True):
+            directory = Path(folder)
+            config = app.load_config(directory)
+            self.assertEqual(config.minimum_age_days, 14)
+            self.assertEqual(config.search_cooldown_days, 30)
+            self.assertEqual(config.request_timeout, 60)
+            self.assertEqual(config.web_port, 9898)
+            self.assertEqual(config.radarr_web_url, config.radarr_url)
+            self.assertEqual(config.sabnzbd_web_url, config.sabnzbd_url)
+
+            with patch.dict("os.environ", {"RADARR_API_KEY": ""}):
+                with self.assertRaisesRegex(ValueError, "RADARR_API_KEY"):
+                    app.load_config(directory)
+            with patch.dict("os.environ", {"SABNZBD_API_KEY": ""}):
+                with self.assertRaisesRegex(ValueError, "SABNZBD_API_KEY"):
+                    app.load_config(directory)
+                with patch.dict("os.environ", {"SABNZBD_API_KEY_FILE": "sabnzbd.key"}):
+                    self.assertEqual(app.load_config(directory).sabnzbd_api_key_file, directory / "sabnzbd.key")
 
     def test_scheduler_polls_and_reloads_while_retaining_the_cron_interface(self):
         from types import SimpleNamespace

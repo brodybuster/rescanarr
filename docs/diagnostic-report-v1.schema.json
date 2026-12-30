@@ -20,6 +20,7 @@
         "processed": {"type": "integer", "minimum": 0},
         "remaining": {"type": "integer", "minimum": 0},
         "outstanding": {"type": "integer", "minimum": 0},
+        "needs_review": {"type": "integer", "minimum": 0},
         "successful": {"type": "integer", "minimum": 0},
         "states": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
         "movies": {"type": "array", "items": {"$ref": "#/$defs/movie"}}
@@ -56,6 +57,7 @@
         "original_filename": {"type": ["string", "null"]},
         "state": {"type": "string"},
         "category": {"type": "string"},
+        "needs_review": {"type": "boolean"},
         "installed": {"$ref": "#/$defs/media"},
         "searches": {"type": "array", "items": {"$ref": "#/$defs/search"}},
         "attempts": {"type": "array", "items": {"$ref": "#/$defs/attempt"}},

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.1 (2026-12-30)
+
+- Refresh dashboard data in the background and keep the selected pass, open report groups, and scroll position when the page refreshes.
+- Show searches and verified imports for the current mode, include saved recovery history, and track outstanding downloads across modes. Group Needs Review outcomes in Pass reports.
+
+- Stop writing recovery NFOs and remove the NFO rebuild command. Recovery results stay in SQLite and are available through diagnostic reports. Existing files stay in place.
+
+- Show upgrade and recovery progress in the same responsive card, including the pass status, completion bar, and Needs Review count. Use the same layout for historical pass summaries.
+
+- Make every operator setting configurable in a single Compose example, with defaults documented in `.env.example`. Mode and execution changes reuse the same volumes and network.
+- Align the worker's default minimum upgrade age with Compose at 14 days and set the Compose time zone default to UTC.
+
 ## 1.0.0 (2026-12-30)
 
 - Add finite recovery alongside continuous upgrade scanning, with a shared download ledger and cross-mode import reconciliation.

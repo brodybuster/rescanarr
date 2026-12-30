@@ -17,10 +17,6 @@ SEARCH_ORDER = """
 RECENT_SEARCH_ORDER = "ORDER BY searched_at DESC, movie_id DESC LIMIT 10"
 
 
-def recent_searches(db):
-    return db.execute("SELECT * FROM recent_searches " + RECENT_SEARCH_ORDER).fetchall()
-
-
 class ScanState:
     def __init__(self, directory: Path, radarr_url: str, logger: logging.Logger):
         self.logger = logger
@@ -254,24 +250,7 @@ class ScanState:
 
     def report_data(self):
         worker = self.db.execute("SELECT status, library_size FROM worker").fetchone()
-        latest = self.db.execute("SELECT * FROM passes ORDER BY id DESC LIMIT 1").fetchone()
-        pass_id = latest["id"] if latest else None
-        counts = dict(self.db.execute("""
-            SELECT state, count(*) FROM movies WHERE pass_id = ? GROUP BY state
-        """, (pass_id,)))
-        attention = self.db.execute("""
-            SELECT * FROM movies
-            WHERE state IN ('submitting', 'submission_unknown', 'grab_confirmed',
-                            'import_unconfirmed', 'search_error', 'imported_elsewhere', 'failed')
-            ORDER BY (pass_id = ?) DESC, changed_at DESC, position
-        """, (pass_id,)).fetchall()
-        imports = self.db.execute("""
-            SELECT * FROM movies WHERE state = 'imported'
-            ORDER BY changed_at DESC, pass_id DESC LIMIT 30
-        """).fetchall()
-        return dict(status=worker["status"], library_size=worker["library_size"], latest=latest,
-                    counts=counts, attention=attention, imports=imports, next_movie=self.next_movie(),
-                    searches=recent_searches(self.db))
+        return dict(status=worker["status"], library_size=worker["library_size"], next_movie=self.next_movie())
 
     def remember_title_slug(self, movie):
         if movie and (slug := movie.get("titleSlug")):

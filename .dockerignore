@@ -1,6 +1,7 @@
 **
 !*.py
 !progress.css
+!progress.js
 !requirements.txt
 !entrypoint.sh
 !Dockerfile

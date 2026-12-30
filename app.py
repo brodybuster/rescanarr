@@ -15,7 +15,7 @@ import requests
 
 from logging_setup import setup_application_logger
 from progress_report import DASHBOARD, PostProcessingSnapshot, QueueJob, QueueSnapshot
-from scan_state import PASS_RECHECK_SECONDS, SEARCH_ORDER, ScanState, recent_searches
+from scan_state import PASS_RECHECK_SECONDS, SEARCH_ORDER, ScanState
 from library_state import api_error, blocked, clean, diagnostic, state_lock, tried
 from release_policy import empty_outcome, evaluate, search_report
 import downloads
@@ -24,6 +24,7 @@ from reporting import open_report
 
 CONFIG_PATH = Path("/config")
 POLL_SECONDS = 60
+DEFAULT_MINIMUM_AGE_DAYS = 14
 RECEIPT_TIMEOUT = downloads.RECEIPT_TIMEOUT
 API_ERRORS = (requests.RequestException, ValueError, KeyError, TypeError)
 preview_cache = None
@@ -38,7 +39,7 @@ class AppConfig:
     state_dir: Path = CONFIG_PATH / "database"
     report_dir: Path = CONFIG_PATH
     ignore_tag_name: str = "ignore"
-    minimum_age_days: int = 0
+    minimum_age_days: int = DEFAULT_MINIMUM_AGE_DAYS
     search_cooldown_days: int = 30
     mode: str = "upgrade"
     execution: str = "preview"
@@ -144,7 +145,7 @@ def load_config(path: Path) -> AppConfig:
 
     numeric = {}
     for key, default, minimum in (
-        ("minimum_age_days", 0, 0),
+        ("minimum_age_days", DEFAULT_MINIMUM_AGE_DAYS, 0),
         ("search_cooldown_days", 30, 0),
         ("request_timeout", 60, 1),
         ("web_port", 9898, 0),
@@ -691,14 +692,13 @@ def run_once(config: AppConfig, logger: logging.Logger) -> None:
             return
         with open_report(config.state_dir, config.radarr_url) as db:
             item = db.execute("SELECT movie_id,title,title_slug FROM movies " + SEARCH_ORDER).fetchone() if db else None
-            searches = recent_searches(db) if db else []
         if item is None and movies is not None and not reason:
             item = next(((movie_id, title, slug) for movie_id, title, reason, slug in movies
                          if reason is None), None)
         publish_progress(config, sab, status=reason or ("Would search the next movie" if item else
                          "Radarr library unavailable" if movies is None else "No eligible movie"),
                          next_movie=dict(title=item[1], title_slug=item[2]) if item else None,
-                         library_size=library_size, searches=searches)
+                         library_size=library_size)
         return
 
     try:
@@ -742,8 +742,6 @@ def run_once(config: AppConfig, logger: logging.Logger) -> None:
                             if snapshot and snapshot["completed_at"] is None else None)
                     report["next_movie"] = dict(title=item["title"], title_slug=None) if item else None
                 publish_progress(config, sab, **report)
-            from outcome_notes import publish_passes
-            publish_passes(scan.db, config.report_dir)
     except BlockingIOError:
         logger.info("Another Rescanarr process is using this scan state")
 

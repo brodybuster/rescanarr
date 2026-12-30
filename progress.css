@@ -55,20 +55,25 @@
   #rescanarr-progress h2 { font-size: 16px; font-weight: 710; letter-spacing: -.025em; }
   #rescanarr-progress .section-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; }
   #rescanarr-progress .section-heading a { font-size: 12px; font-weight: 640; }
-  #rescanarr-progress .pass-value { margin-top: 8px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 8px; }
-  #rescanarr-progress .pass-value strong { font-size: 36px; font-weight: 710; line-height: 1.05; letter-spacing: -.055em; }
-  #rescanarr-progress .pass-value span { color: var(--rp-dim); font-size: 12px; }
-  #rescanarr-progress .pass-meter { display: flex; align-items: center; gap: 9px; margin-top: 7px; color: var(--rp-green); font-size: 12px; }
+  #rescanarr-progress .pass-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 5px 12px; }
+  #rescanarr-progress .pass-status { padding: 2px 9px; border-radius: 20px; color: var(--rp-green); background: var(--rp-green-fill); font-size: 12px; font-weight: 650; }
+  #rescanarr-progress .pass-status.reconciling { color: var(--rp-amber); background: var(--rp-amber-bg); }
+  #rescanarr-progress .pass-progress { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: baseline; gap: 7px 12px; margin-top: 9px; }
+  #rescanarr-progress .pass-value { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; }
+  #rescanarr-progress .pass-value strong { font-size: clamp(29px,5vw,38px); font-weight: 710; line-height: 1.05; letter-spacing: -.055em; }
+  #rescanarr-progress .pass-value span { color: var(--rp-dim); font-size: 13px; }
+  #rescanarr-progress .pass-percentage { font-size: 15px; }
+  #rescanarr-progress .pass-progress progress { grid-column: 1 / -1; }
   #rescanarr-progress progress { appearance: none; flex: 1; min-width: 0; width: 100%; border: 0; height: 7px; border-radius: 8px; background: var(--rp-track); color: var(--rp-green); overflow: hidden; }
   #rescanarr-progress progress::-webkit-progress-bar { background: var(--rp-track); border-radius: 8px; }
   #rescanarr-progress progress::-webkit-progress-value { background: var(--rp-green); border-radius: 8px; }
   #rescanarr-progress progress::-moz-progress-bar { background: var(--rp-green); border-radius: 8px; }
   #rescanarr-progress :is(.pass-note,.queue-note,.queued,.section-count) { color: var(--rp-dim); font-size: 12px; }
-  #rescanarr-progress .pass-note { margin-top: 4px; }
-  #rescanarr-progress .pass-counts { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,9.5rem),1fr)); gap: 8px 18px; padding-top: 9px; margin-top: 10px; border-top: 1px solid var(--rp-line); }
-  #rescanarr-progress .pass-counts div { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+  #rescanarr-progress .pass-note { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 8px; }
+  #rescanarr-progress .pass-counts { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 8px 16px; padding-top: 9px; margin-top: 10px; border-top: 1px solid var(--rp-line); }
+  #rescanarr-progress .pass-counts div { display: grid; grid-template-rows: 1fr auto; gap: 2px; }
   #rescanarr-progress .pass-counts dt { font-size: 12px; color: var(--rp-dim); }
-  #rescanarr-progress .pass-counts dd { font-size: 19px; font-weight: 710; line-height: 1.2; }
+  #rescanarr-progress .pass-counts dd { font-size: 21px; font-weight: 710; line-height: 1.2; }
   #rescanarr-progress .queue-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; margin-top: 9px; }
   #rescanarr-progress .queue-summary > span { display: inline-flex; align-items: center; gap: 5px; color: var(--rp-green); font-size: 12px; }
   #rescanarr-progress .queue-summary .queue-eta { margin-left: auto; color: var(--rp-dim); }
@@ -97,6 +102,9 @@
   #rescanarr-progress .outcome-tag.warning-text { background: var(--rp-amber-bg); }
   #rescanarr-progress .outcome-tag.failure-text { background: var(--rp-red-fill); }
   #rescanarr-progress .outcome-tag.positive { background: var(--rp-green-fill); }
+  @media (max-width: 640px) {
+    #rescanarr-progress .pass-counts { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  }
   @media (max-width: 580px) {
     #rescanarr-progress .job-progress { flex-wrap: wrap; }
     #rescanarr-progress .topbar { padding-left: 15px; }
@@ -119,7 +127,19 @@ body { margin: 0; background: light-dark(#edf0eb,#141915); color-scheme: light d
   #rescanarr-progress { margin: 0; border-radius: 0; }
 }
 
+#rescanarr-progress :is(.history-picker,.history-links) { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 12px; font-size: 13px; }
+#rescanarr-progress .history-picker { min-width: 0; }
 #history-pass { max-width: 100%; font: inherit; }
-#history-outcomes details { margin-top: .6rem; }
-#history-outcomes summary { cursor: pointer; }
-#history-outcomes li { margin-block: .3rem; overflow-wrap: anywhere; }
+#rescanarr-progress .history-links { margin-top: 7px; }
+#history-card { margin-top: 11px; }
+#history-outcomes { margin-top: 9px; color: var(--rp-dim); }
+#history-outcomes details { border-top: 1px solid var(--rp-line); }
+#history-outcomes summary { padding: 6px 0; color: var(--rp-ink); font-weight: 650; cursor: pointer; }
+#history-outcomes ul { padding-left: 19px; }
+#history-outcomes li { margin-block: 4px; overflow-wrap: anywhere; }
+#history-outcomes a { font-weight: 630; }
+
+#history-outcomes h3 { margin: 9px 0 3px; color: var(--rp-ink); font-size: 14px; }
+#history-outcomes section + section { margin-top: 11px; }
+
+#rescanarr-progress .dashboard-slot { display: contents; }

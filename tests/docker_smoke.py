@@ -136,7 +136,9 @@ def smoke():
         resources.append(("rm", "-f", mock))
         start("preview")
         resources.append(("rm", "-f", worker))
-        wait_until(lambda: lookup("http://127.0.0.1:9898/"), lambda page: "Would search the next movie" in page)
+        preview = wait_until(lambda: lookup("http://127.0.0.1:9898/"),
+                             lambda page: "Would search the next movie" in page)
+        assert "setInterval(refresh, 60000)" in preview
         assert json.loads(lookup(f"http://{mock}:8123/calls")) == {"searches": 0, "posts": 0}
         docker("exec", worker, "sh", "-c", "test ! -e /config/database/rescanarr.sqlite3")
         docker("rm", "-f", worker)
@@ -159,8 +161,10 @@ def smoke():
         assert [(item["download_id"], item["imported_movie_id"]) for item in movie["attempts"]] == [
             ("SAB_fixture", 1)
         ]
+        docker("exec", worker, "sh", "-c", "test ! -e /config/outcomes")
         docker("restart", worker)
         wait_until(lambda: lookup("http://127.0.0.1:9898/"), lambda page: "Recovery pass complete" in page)
+        docker("exec", worker, "sh", "-c", "test ! -e /config/outcomes")
         assert json.loads(lookup(f"http://{mock}:8123/calls")) == {"searches": 2, "posts": 1}
         print("Container smoke passed for preview, search-only, active recovery, verified import and restart.")
     finally:

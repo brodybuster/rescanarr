@@ -2,6 +2,7 @@ import logging
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from urllib.error import HTTPError
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 import app
 from progress_report import Dashboard, PostProcessingSnapshot, QueueJob, QueueSnapshot
+from reporting import json_report
 from scan_state import ScanState
 
 
@@ -45,11 +47,12 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
         queue = QueueSnapshot(1800000000, "Pending", 4, False, "0:18:00", (
             QueueJob("<script>alert(1)</script>", "tv", "Downloading", "68", "0:03:00"),
         ))
+        self.config.state_dir.mkdir()
+        with closing(ScanState(self.config.state_dir, self.config.radarr_url, logging.getLogger("test"))) as scan:
+            scan.record_recent_search({"id": 11, "title": "Earlier <movie>", "year": 2026, "titleSlug": "11"},
+                                      "No suitable upgrade")
         dashboard.publish(self.config, queue, "Waiting for SABnzbd",
-                          next_movie={"title": "The Game", "title_slug": "2649"}, searches=[
-                              {"title": "Earlier <movie>", "year": 2026, "title_slug": "11",
-                               "result": "No suitable upgrade", "searched_at": 1799999900},
-                          ])
+                          next_movie={"title": "The Game", "title_slug": "2649"})
         html = dashboard.page.decode()
         self.assertIn("Showing 1 of 4 jobs", html)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
@@ -62,7 +65,9 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
         self.assertIn("https://radarr.example/radarr/movie/11", html)
         self.assertIn("No suitable upgrade", html)
         self.assertIn("<h2>Rescanarr downloads</h2>", html)
-        self.assertIn("<h2>Needs Review</h2>", html)
+        self.assertNotIn("<h2>Needs Review</h2>", html)
+        self.assertIn("No tracked downloads in upgrade or recovery.", html)
+        self.assertIn("No verified upgrade imports recorded yet.", html)
         self.assertIn('<section class="surface pass pass-summary">', html)
         self.assertIn("<h2>Preview</h2>", html)
         self.assertNotIn("<h2>Current pass</h2>", html)
@@ -85,12 +90,148 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
         self.assertIn('<section class="surface pass pass-summary"><h2>Current pass</h2>', html)
         self.assertIn("Waiting for the first library snapshot", html)
 
-        dashboard.publish(config, None, "Searching", latest={"id": 1, "started_at": 1800000000},
-                          counts={"pending": 80, "no_upgrade": 20})
-        html = dashboard.page.decode()
-        self.assertIn('<section class="surface pass"><h2>Current pass</h2>', html)
-        self.assertIn("of 100 eligible movies processed", html)
-        self.assertIn('max="100" value="20"', html)
+        self.config.state_dir.mkdir()
+        with closing(ScanState(self.config.state_dir, self.config.radarr_url, logging.getLogger("test"))) as scan:
+            with scan.db:
+                scan.db.execute("INSERT INTO passes VALUES (1,1800000000)")
+                rows = [(i, i, f"Fixture {i}", "pending" if i <= 80 else "no_upgrade")
+                        for i in range(1, 101)]
+                rows.append((101, 101, "Excluded fixture", "skipped"))
+                scan.db.executemany("""
+                    INSERT INTO movies (pass_id,movie_id,position,title,state,changed_at)
+                    VALUES (1,?,?,?,?,1800000000)
+                """, rows)
+        dashboard.publish(config, None, "Searching")
+        card = dashboard.page.decode().split('<div class="overview" data-live="overview">', 1)[1].split('</section>', 1)[0]
+        self.assertIn('<section class="surface pass">', card)
+        self.assertIn("<h2>Upgrade pass 1</h2>", card)
+        self.assertIn('class="pass-status in_progress">In progress', card)
+        self.assertIn("of 100 eligible movies processed", card)
+        self.assertIn('max="100" value="20"', card)
+        self.assertIn('class="pass-percentage">20.0%', card)
+        self.assertIn("1 excluded or skipped", card)
+
+    def test_only_the_active_mode_pass_uses_the_full_card_and_counts_review_movies(self):
+        self.config.state_dir.mkdir()
+        with closing(ScanState(self.config.state_dir, self.config.radarr_url, logging.getLogger("test"))) as scan:
+            with scan.db:
+                scan.db.execute("""
+                    INSERT INTO recovery_passes (id,snapshotted_at,excluded_no_file) VALUES
+                    (1,'2026-12-28T21:30:00Z',0),(2,'2026-12-29T21:30:00Z',0)
+                """)
+                scan.db.executemany("""
+                    INSERT INTO recovery_movies (pass_id,id,title,year,state,outcome) VALUES (2,?,'Fixture',2025,?,?)
+                """, [
+                    (1, "searched", "download_succeeded"),
+                    (2, "searched", "No eligible candidate returned"),
+                    (3, "searched", "Grab recorded before submission"),
+                    (4, "pending", None),
+                    (5, "searched", "download_failed"),
+                    (6, "searched", "Eligible candidate"),
+                    (7, "skipped", None),
+                ])
+                scan.db.execute("""
+                    INSERT INTO download_attempts
+                      (mode,pass_id,id,movie_id,posting,title,indexer,requested_at,previous_event_id,state,updated_at)
+                    VALUES ('recovery',2,1,3,'fixture','A release','fixture',1800000000,0,'queued',1800000000)
+                """)
+        dashboard = Dashboard()
+        dashboard.publish(self.config, None, "Waiting")
+        self.assertIn('<section class="surface pass pass-summary"><h2>Preview</h2>', dashboard.page.decode())
+
+        for execution in ("active", "preview"):
+            with self.subTest(execution=execution):
+                dashboard.publish(replace(self.config, mode="recovery", execution=execution), None, "Waiting")
+                html = dashboard.page.decode()
+                card = html.split('<div class="overview" data-live="overview">', 1)[1].split('</section>', 1)[0]
+                self.assertIn('<section class="surface pass">', card)
+                self.assertIn("<h2>Recovery pass 2</h2>", card)
+                self.assertIn('class="pass-status in_progress">In progress', card)
+                self.assertIn('max="7" value="5"', card)
+                self.assertIn('class="pass-percentage">71.4%', card)
+                self.assertIn('<dt>Remaining</dt><dd class="">2</dd>', card)
+                self.assertIn('<dt>Verified imports</dt><dd class="positive">1</dd>', card)
+                self.assertIn('<dt>Outstanding downloads</dt><dd class="">1</dd>', card)
+                self.assertIn('<dt>Needs Review</dt><dd class="warning-text">2</dd>', card)
+                self.assertIn('<template id="history-pass-recovery:1"><section class="surface pass">', html)
+                self.assertNotIn('<template id="history-pass-recovery:2">', html)
+                self.assertIn("No recovery searches recorded yet.", html)
+                self.assertIn("No verified recovery imports recorded yet.", html)
+
+    def test_mode_specific_activity_includes_historical_recovery_and_cross_mode_downloads(self):
+        self.config.state_dir.mkdir()
+        with closing(ScanState(self.config.state_dir, self.config.radarr_url, logging.getLogger("test"))) as scan:
+            with scan.db:
+                scan.db.executescript("""
+                    INSERT INTO passes VALUES (1,1800000000);
+                    INSERT INTO movies (pass_id,movie_id,position,title,title_slug,state,detail,changed_at) VALUES
+                      (1,1,1,'Upgrade imported','up-import','imported','Radarr confirmed the import',1800000100),
+                      (1,2,2,'Upgrade outstanding','up-wait','grab_confirmed','Waiting',1800000101),
+                      (1,3,3,'Upgrade failure',NULL,'failed','Failure evidence',1800000102);
+                    INSERT INTO recovery_passes (id,snapshotted_at,excluded_no_file) VALUES
+                      (1,'2027-01-15T08:00:00Z',0),(2,'2027-01-15T08:00:00Z',0);
+                    INSERT INTO recovery_migration VALUES (1,'fixture',1,'[]');
+                    INSERT INTO recovery_movies (pass_id,id,title,year,state,outcome,release_count,checked_at) VALUES
+                      (1,10,'Migrated confirmed',2025,'searched','download_succeeded',3,'2027-01-15T08:00:00Z'),
+                      (1,11,'Migrated unverified',2025,'searched','download_succeeded',1,'2027-01-15T08:00:00Z'),
+                      (1,12,'Recovery outstanding',2025,'searched','Grab recorded before submission',2,'2027-01-15T08:00:00Z'),
+                      (2,13,'Manual recovery import',2025,'searched','radarr_download_succeeded',NULL,NULL),
+                      (2,14,'Recovery failure',2025,'searched','post_processing_failed',1,'2027-01-15T08:00:00Z');
+                    INSERT INTO retry_events (pass_id,movie_id,recorded_at,state,detail,download_id) VALUES
+                      (2,13,1800000140,'searched','radarr_download_succeeded','MANUAL_FIXTURE');
+                    INSERT INTO diagnostics (mode,pass_id,movie_id,execution,searched_at,outcome,data) VALUES
+                      ('recovery',2,14,'active',1800000300,'candidate_selected','{}'),
+                      ('recovery',2,14,'active',1800000301,'search_api_failure','{}');
+                    INSERT INTO download_attempts
+                      (mode,pass_id,id,movie_id,posting,title,indexer,requested_at,previous_event_id,state,detail,
+                       updated_at,download_id,imported_movie_id) VALUES
+                      ('upgrade',1,2,2,'up-2','Upgrade release','Fixture',1800000040,0,'queued',
+                       'Waiting',1800000101,'UP_FIXTURE',NULL),
+                      ('recovery',1,1,10,'rec-10','Recovery release','Fixture',1800000040,0,'download_succeeded',
+                       'Matching Radarr import event',1800000100,'REC_CONFIRMED',NULL),
+                      ('recovery',1,2,11,'rec-11','Unverified release','Fixture',1800000040,0,'download_succeeded',
+                       'SABnzbd completion reported by Radarr',1800000100,'REC_UNVERIFIED',NULL),
+                      ('recovery',1,3,12,'rec-12','Recovery release','Fixture',1800000040,0,'awaiting_import',
+                       'Waiting for verification',1800000101,'REC_OUTSTANDING',NULL),
+                      ('recovery',2,1,14,'rec-14','Recovery release','Fixture',1800000040,0,'post_processing_failed',
+                       'Unpack failed',1800000120,'REC_FAILED',NULL);
+                """)
+            scan.record_recent_search({"id": 1, "title": "Upgrade search"}, "Suitable release found")
+            for mode, failed_id in (("upgrade", 3), ("recovery", 14)):
+                result = json_report(scan.db, mode)
+                review_ids = [movie["movie_id"] for entry in result["passes"]
+                              for movie in entry["movies"] if movie["needs_review"]]
+                self.assertEqual(review_ids, [failed_id])
+
+        dashboard = Dashboard()
+        for mode in ("upgrade", "recovery"):
+            with self.subTest(mode=mode):
+                dashboard.publish(replace(self.config, mode=mode), None, "Waiting")
+                html = dashboard.page.decode()
+                searches = html.split("<h2>Rescanarr last 10 searches</h2>", 1)[1].split("</section>", 1)[0]
+                downloads = html.split("<h2>Rescanarr downloads</h2>", 1)[1].split("</section>", 1)[0]
+                imports = html.split("<h2>Rescanarr recent imports</h2>", 1)[1].split("</section>", 1)[0]
+                self.assertIn("<h2>Pass reports</h2>", html)
+                self.assertNotIn("<h2>Needs Review</h2>", html)
+                self.assertIn("Upgrade outstanding", downloads)
+                self.assertIn("Recovery outstanding", downloads)
+                self.assertIn("Upgrade pass 1 · UP_FIXTURE", downloads)
+                self.assertIn("Recovery pass 1 · REC_OUTSTANDING", downloads)
+                self.assertNotIn("REC_FAILED", downloads)
+                if mode == "recovery":
+                    self.assertIn("Saved recovery check", searches)
+                    self.assertEqual(searches.count("Recovery failure"), 1)
+                    self.assertIn("search api failure", searches)
+                    self.assertNotIn("Upgrade search", searches)
+                    self.assertIn("Migrated confirmed", imports)
+                    self.assertIn("Manual recovery import", imports)
+                    self.assertNotIn("Migrated unverified", imports)
+                    self.assertNotIn("Upgrade imported", imports)
+                else:
+                    self.assertIn("Upgrade search", searches)
+                    self.assertNotIn("Saved recovery check", searches)
+                    self.assertIn("Upgrade imported", imports)
+                    self.assertNotIn("Migrated confirmed", imports)
 
     def test_post_processing_status_and_jobs_have_their_own_panel(self):
         dashboard = Dashboard()
