@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.3 (2026-12-30)
+
+- Label the dashboard’s import, download, and attention sections as Rescanarr activity.
+
 ## 0.3.2 (2026-12-30)
 
 - Give SABnzbd download and post-processing filenames more room on the dashboard and wrap them on narrow screens.

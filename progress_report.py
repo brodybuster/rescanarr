@@ -229,9 +229,9 @@ class Dashboard:
       <section class="post-processing">{post_processing_panel(post_processing)}</section>
     </section>
   </div>
-  <section class="surface outcomes"><h2>Needs attention</h2>{outcome_list((row for row in attention if row["state"] in REVIEW), radarr, "No failures or unresolved movies.")}</section>
-  <section class="surface outcomes"><h2>Tracking downloads</h2>{outcome_list((row for row in attention if row["state"] in TRACKING), radarr, "No grabs awaiting confirmation or import.")}</section>
-  <section class="surface outcomes imports"><h2>Recent confirmed imports</h2>{outcome_list(imports, radarr, "No confirmed imports yet.")}</section>
+  <section class="surface outcomes"><h2>Rescanarr needs attention</h2>{outcome_list((row for row in attention if row["state"] in REVIEW), radarr, "No failures or unresolved movies.")}</section>
+  <section class="surface outcomes"><h2>Rescanarr downloads</h2>{outcome_list((row for row in attention if row["state"] in TRACKING), radarr, "No grabs awaiting confirmation or import.")}</section>
+  <section class="surface outcomes imports"><h2>Rescanarr recent imports</h2>{outcome_list(imports, radarr, "No confirmed imports yet.")}</section>
 </div>
 </main>
 <script>
