@@ -2,7 +2,8 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-ARG APP_VERSION=dev
+ARG APP_VERSION=v1.0.0
+LABEL org.opencontainers.image.version=${APP_VERSION}
 ENV PYTHONUNBUFFERED=1
 ENV APP_VERSION=${APP_VERSION}
 ENV TZ=UTC
@@ -19,12 +20,9 @@ RUN groupadd -g 1000 appgroup \
 COPY requirements.txt /app/
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py /app/app.py
-COPY scan_state.py /app/scan_state.py
-COPY progress_report.py /app/progress_report.py
+COPY app.py cli.py downloads.py library_state.py logging_setup.py migration.py outcome_notes.py /app/
+COPY progress_report.py recovery_worker.py release_policy.py reporting.py scan_state.py scheduler.py /app/
 COPY progress.css /app/progress.css
-COPY logging_setup.py /app/logging_setup.py
-COPY scheduler.py /app/scheduler.py
 COPY entrypoint.sh /app/entrypoint.sh
 
 RUN chmod +x /app/entrypoint.sh

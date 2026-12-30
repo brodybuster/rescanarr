@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Rescanarr diagnostic report v1",
+  "type": "object",
+  "required": ["schema_version", "passes"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "passes": {"type": "array", "items": {"$ref": "#/$defs/pass"}}
+  },
+  "$defs": {
+    "mode": {"enum": ["upgrade", "recovery"]},
+    "pass": {
+      "type": "object",
+      "required": ["pass_id", "mode", "status", "total", "processed", "remaining", "outstanding", "successful", "states"],
+      "properties": {
+        "pass_id": {"type": "integer", "minimum": 1},
+        "mode": {"$ref": "#/$defs/mode"},
+        "status": {"enum": ["in_progress", "reconciling", "complete"]},
+        "total": {"type": "integer", "minimum": 0},
+        "processed": {"type": "integer", "minimum": 0},
+        "remaining": {"type": "integer", "minimum": 0},
+        "outstanding": {"type": "integer", "minimum": 0},
+        "successful": {"type": "integer", "minimum": 0},
+        "states": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+        "movies": {"type": "array", "items": {"$ref": "#/$defs/movie"}}
+      }
+    },
+    "media": {
+      "type": "object",
+      "required": ["quality", "languages", "edition", "custom_format_score"],
+      "properties": {
+        "quality": {
+          "type": "object",
+          "required": ["id", "name"],
+          "properties": {
+            "id": {"type": ["integer", "null"]},
+            "name": {"type": ["string", "null"]}
+          }
+        },
+        "languages": {"type": ["array", "null"], "items": {"type": "integer"}},
+        "edition": {"type": ["string", "null"]},
+        "custom_format_score": {"type": ["integer", "null"]}
+      }
+    },
+    "movie": {
+      "type": "object",
+      "required": ["pass_id", "mode", "movie_id", "title", "year", "original_filename", "state", "category",
+        "installed", "searches", "attempts", "native_retry_history", "diagnostics_availability", "unavailable",
+        "resolution", "import_verification"],
+      "properties": {
+        "pass_id": {"type": "integer", "minimum": 1},
+        "mode": {"$ref": "#/$defs/mode"},
+        "movie_id": {"type": "integer", "minimum": 1},
+        "title": {"type": "string"},
+        "year": {"type": ["integer", "null"]},
+        "original_filename": {"type": ["string", "null"]},
+        "state": {"type": "string"},
+        "category": {"type": "string"},
+        "installed": {"$ref": "#/$defs/media"},
+        "searches": {"type": "array", "items": {"$ref": "#/$defs/search"}},
+        "attempts": {"type": "array", "items": {"$ref": "#/$defs/attempt"}},
+        "native_retry_history": {"type": "array", "items": {"type": "object"}},
+        "diagnostics_availability": {"enum": ["captured", "historical_candidate_metadata_unavailable", "no_candidate_metadata_recorded"]},
+        "unavailable": {"type": "array", "items": {"type": "string"}},
+        "resolution": {"enum": ["terminal", "unresolved", "potentially_retryable"]},
+        "import_verification": {"enum": ["intended_movie", "different_movie", "unconfirmed", "no_import_evidence"]}
+      }
+    },
+    "search": {
+      "type": "object",
+      "required": ["id", "execution", "searched_at", "outcome"],
+      "properties": {
+        "id": {"type": "integer"},
+        "execution": {"enum": ["search-only", "active"]},
+        "searched_at": {"type": "integer"},
+        "outcome": {"type": "string"},
+        "installed": {"$ref": "#/$defs/media"},
+        "release_count": {"type": "integer", "minimum": 0},
+        "eligible_candidate_count": {"type": "integer", "minimum": 0},
+        "remaining_eligible_candidates": {"type": "integer", "minimum": 0},
+        "candidates": {"type": "array", "items": {"$ref": "#/$defs/candidate"}},
+        "selected": {"anyOf": [{"$ref": "#/$defs/candidate"}, {"type": "null"}]}
+      }
+    },
+    "candidate": {
+      "allOf": [
+        {"$ref": "#/$defs/media"},
+        {
+          "type": "object",
+          "required": ["title", "indexer", "approved", "radarr_rejections", "reasons", "rank",
+            "verified_original", "previously_attempted", "eligible_before_attempt_history"],
+          "properties": {
+            "title": {"type": ["string", "null"]},
+            "indexer": {"type": ["string", "null"]},
+            "approved": {"type": ["boolean", "null"]},
+            "radarr_rejections": {"type": "array", "items": {"type": "string"}},
+            "reasons": {"type": "array", "items": {"type": "string"}},
+            "rank": {"type": ["integer", "null"]},
+            "verified_original": {"type": ["boolean", "null"]},
+            "previously_attempted": {"type": "boolean"},
+            "eligible_before_attempt_history": {"type": "boolean"}
+          }
+        }
+      ]
+    },
+    "attempt": {
+      "type": "object",
+      "required": ["id", "pass_id", "movie_id", "mode", "posting", "requested_at", "state",
+        "detail", "updated_at", "download_id", "imported_movie_id", "evidence"],
+      "properties": {
+        "id": {"type": "integer"},
+        "pass_id": {"type": "integer"},
+        "movie_id": {"type": "integer"},
+        "mode": {"$ref": "#/$defs/mode"},
+        "posting": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "requested_at": {"type": "integer"},
+        "state": {"type": "string"},
+        "detail": {"type": "string"},
+        "updated_at": {"type": "integer"},
+        "download_id": {"type": ["string", "null"]},
+        "imported_movie_id": {"type": ["integer", "null"]},
+        "native_retries": {"enum": [0, 1, null]},
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["observed_at", "source", "detail"],
+            "properties": {
+              "observed_at": {"type": "integer"},
+              "source": {"type": "string"},
+              "detail": {"type": "string"}
+            }
+          }
+        }
+      }
+    }
+  }
+}

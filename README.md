@@ -1,88 +1,68 @@
 # Rescanarr
 
-Rescanarr works through a Radarr library one movie at a time to look for upgrades. It waits for SABnzbd to be idle and shows progress in a local HTML report.
+Rescanarr runs one Radarr library worker, one SQLite database and one read-only dashboard. Both operating modes use the same Radarr and SABnzbd clients and record download intent before submission.
 
-## How it works
+## Operating modes
 
-About once a minute, Rescanarr reads SABnzbd’s full download queue. The queue must be empty across all categories and downloads must be unpaused. A paused queue, an unavailable API, or a response missing the total count holds the scan. SABnzbd’s global queue pause also reflects post-processing when **Pause downloading during post-processing** is enabled. [SABnzbd queue API](https://sabnzbd.org/wiki/configuration/5.2/api#full-queue-output) · [Post-processing settings](https://sabnzbd.org/wiki/configuration/5.2/switches#post-processing)
+| Mode | Behavior |
+| --- | --- |
+| `upgrade` | Repeatedly checks monitored, released movies. Applies the ignore tag, the age of the installed file when known, and Radarr’s last-search cooldown. Searches never-searched movies first, then oldest search, file date, and title. Every hour the worker refreshes the library and appends newly eligible titles. Deferred movies retain their order. Selects the first approved, downloadable Usenet response mapped to the intended movie and submits it through Radarr’s normal approval path. |
+| `recovery` | Works through an explicitly initialized or imported snapshot of all movies with existing files, including unmonitored titles. Exact quality ID, language set and normalized edition must match. Takes eligible higher scores first, then the verified original posting, then other eligible ties. The only rejection eligible for override is the single existing-file equal-or-higher-score rejection for a tie or verified original. Scoped recovery behavior and completion are described in the [recovery guide](docs/recovery.md). |
 
-Rescanarr snapshots the library into a pass and records why movies were skipped. Eligible movies that have never been searched come first, followed by the oldest Radarr search timestamps, with file date and title as tie-breakers. Each search uses Radarr’s Interactive Search, takes the first approved downloadable Usenet release mapped to that movie, and rechecks the movie and its Radarr queue. A final SABnzbd check precedes the grab. A job arriving after that check can still overlap the grab.
+## Execution levels
 
-If the queue fills while a suitable release is being prepared, Rescanarr defers the movie. Deferred movies resume in the order they were deferred, ahead of untouched movies. The worker searches the movie again to refresh the results. Its earlier lookup can advance Radarr’s search timestamp, so Rescanarr uses the saved deferral to continue that movie. Searches are paced at least one minute apart, including searches that find no upgrade.
+| Level | Behavior |
+| --- | --- |
+| `preview` | Inspects the library, full SABnzbd queue, and saved work. Leaves persistent progress untouched and performs no Interactive Search or submission. |
+| `search-only` | Performs Interactive Search and persists diagnostic results. It can update Radarr’s `lastSearchTime`. The worker preserves active recovery search and posting budgets. Upgrade also recognizes recent successful lookups that its own search-only execution recorded in the same pass. |
+| `active` | Searches and submits using the selected operating mode. The full SABnzbd download queue must be empty and globally unpaused before a search and again immediately before submission. API errors and malformed queue responses hold active searches. A job submitted by another application after the final check can still overlap. |
 
-A pass is finished when its movies have outcomes or are flagged for review. Rescanarr refreshes the Radarr library about once an hour during an active pass, even while SABnzbd is busy. Eligible movies absent from the pass are added behind the existing pending movies. Deferred movies keep their priority and existing results stay in the pass. Rescanarr also checks for eligible work about once an hour between passes. The last pass remains visible while no movies are eligible.
+During active and search-only execution, the worker reconciles previously submitted attempts in both modes. A lost POST reply remains associated with its saved posting and movie. The worker can confirm it from later Radarr history. A SABnzbd finish or Radarr grab receipt leaves import verification open. Success requires a matching Radarr import into the intended movie. An incorrect destination and an unconfirmed submission or import are reported separately.
 
-### Eligibility
+## Configure and run
 
-A movie must be monitored, released, and free of the configured ignore tag. When available, the movie file’s `dateAdded` must be at least `minimum_age_days` old, and Radarr’s `lastSearchTime` must be at least `search_cooldown_days` old when the movie is first considered. Missing dates preserve the existing eligibility rules. A value of zero disables the corresponding age or search cooldown.
+Copy [`.env.example`](.env.example) to `.env` and supply keys for your Radarr and SABnzbd instances. Use a full SABnzbd API key. Keep `.env` out of Git. Set the unified image tag explicitly. For a local build, run `docker build -t rescanarr:1.0.0-local .`. Select an existing Docker network for the service. The [Compose example](docker-compose.yml) defaults to `upgrade` and `preview` and uses a fresh `./appdata` bind mount.
 
-Interactive Search uses Radarr’s interactive-enabled indexers. Enable interactive search for the indexers Rescanarr should use. Radarr must have exactly one enabled Usenet client, using the SABnzbd instance that Rescanarr checks, and **Completed Download Handling** enabled. Radarr handles normal downloads and its own failure retries independently.
+| Setting | Default and purpose |
+| --- | --- |
+| `RESCANARR_MODE` | `upgrade`. Also accepts `recovery`. |
+| `RESCANARR_EXECUTION` | `preview`. Also accepts `search-only` and `active`. |
+| `RADARR_URL`, `RADARR_API_KEY` | Required. Radarr base URL and API key. |
+| `SABNZBD_URL`, `SABNZBD_API_KEY` | Required. SABnzbd base URL and full API key. Set `SABNZBD_API_KEY_FILE` to use a mounted key file instead of the key variable. |
+| `RADARR_WEB_URL`, `SABNZBD_WEB_URL` | Optional browser URLs for dashboard shortcuts. Default to the API base URLs. |
+| `RESCANARR_IGNORE_TAG_NAME` | `ignore`. Upgrade only. |
+| `RESCANARR_MINIMUM_AGE_DAYS` | `0` in the worker and `14` in the Compose example. Upgrade only. Zero disables the age check. |
+| `RESCANARR_SEARCH_COOLDOWN_DAYS` | `30`. Upgrade only. Zero disables the per-movie calendar cooldown. The shared worker still paces searches. |
+| `RESCANARR_ALLOW_RADARR_RETRIES` | `false`. Set to `true` to retain Radarr’s native interactive retry in recovery. |
+| `RESCANARR_REQUEST_TIMEOUT` | `60` seconds for Radarr requests. |
+| `RESCANARR_WEB_PORT` | `9898` inside the container. Zero disables the HTTP server. |
+| `RESCANARR_PORT_BINDING` | Compose host-to-container port mapping. Defaults to `9898:9898`. |
+| `RESCANARR_IMAGE`, `RESCANARR_APPDATA`, `MEDIA_NETWORK` | Compose image tag, host appdata directory, and external network. Default appdata is `./appdata` and network is `media_apps_default`. |
+| `PUID`, `PGID`, `TZ` | Container user, group and timezone. |
 
-### Grab and import outcomes
+Only environment settings configure the worker. Unsupported `RESCANARR_*` names fail startup. In Compose, use `docker compose config --quiet` to validate configuration without displaying resolved credentials. Recreate the container to apply environment changes while retaining the same appdata mount. Start with a fresh mount when upgrading from the standalone tools. For the cutover and rollback procedures, see the [migration guide](docs/migration.md).
 
-Rescanarr saves each submission before sending it to Radarr. It looks for a newer matching grab event and tracks that download ID. Import success requires a Radarr import event for the intended movie. A failed download or an import into another movie is reported separately.
-
-While a grab is awaiting a receipt, Rescanarr holds new searches for up to 15 minutes. A submission that remains ambiguous goes to review. Other movies can continue when SABnzbd allows, and the unresolved movie is held across future passes while Rescanarr continues looking for a receipt. A confirmed grab with no import or failure evidence after 24 hours is also flagged for review. A late matching import can still resolve the report. Rescanarr does not automatically repeat an ambiguous grab.
-
-## Configuration with Compose
-
-Copy [`.env.example`](.env.example) to `.env` beside the [Compose file](docker-compose.yml) and fill in the two API keys. Keep the real `.env` out of Git. Use the full SABnzbd API key. Edit the other settings directly in Compose. Recreate the container to apply changes to Compose or `.env`. Use `docker compose config --quiet` to validate the service without printing the resolved credentials.
-
-| Environment variable | Use |
-|---|---|
-| `RADARR_URL`, `RADARR_API_KEY` | Radarr API base URL and key |
-| `SABNZBD_URL`, `SABNZBD_API_KEY` | SABnzbd API base URL and full API key |
-| `RADARR_WEB_URL`, `SABNZBD_WEB_URL` | Optional browser-facing URLs for dashboard links. Default to the API base URLs |
-| `RESCANARR_IGNORE_TAG_NAME` | Radarr ignore tag. Defaults to `ignore` |
-| `RESCANARR_MINIMUM_AGE_DAYS` | Minimum movie-file age. Defaults to 14 days in the Compose example and 0 for the standalone worker |
-| `RESCANARR_SEARCH_COOLDOWN_DAYS` | Per-movie Radarr search cooldown. Defaults to 30 days |
-| `RESCANARR_DRY_RUN` | Preview selection without a Radarr search, grab, or progress write. The Compose example defaults to `true` |
-| `RESCANARR_REQUEST_TIMEOUT` | Radarr API timeout. Defaults to 60 seconds |
-| `APPDATA_DIR` | Host root for the `rescanarr` bind mount. Defaults to `/mnt/disk.appdata` |
-| `MEDIA_NETWORK` | Existing network Radarr and SABnzbd share. Defaults to `media_apps_default` |
-| `PUID`, `PGID`, `TZ` | Container user, group, and time zone |
-
-The default API URLs are `http://radarr:7878` and `http://sabnzbd:8080` on the shared network. If the browser uses a different host name or URL base, set the corresponding `*_WEB_URL` to the address you use to open the app. Use `ghcr.io/brodybuster/rescanarr:0.3.0` or a newer release for the queue worker and dashboard.
-
-### Migrating from config.yaml
-
-Copy your current age, cooldown, ignore tag, dry-run settings, and API URLs into the Compose service. Put both keys in `.env`, keep the existing `/config` bind mount, and publish the dashboard port. The new Compose service needs no SABnzbd key-file mount. Complete API environment settings select environment-only configuration even if an old YAML file is still mounted.
-
-The worker still accepts the [legacy YAML format](config.yaml) for installations that use it directly. Environment values override individual YAML fields when the API settings are incomplete. A direct deployment can also set `SABNZBD_API_KEY_FILE` to a mounted key file. The old `cron`, `count`, and `max_queue_items` settings are ignored.
-
-### Persistent storage
-
-Rescanarr stores SQLite at `/config/database/rescanarr.sqlite3` inside the container. The Compose mount places it at `${APPDATA_DIR}/rescanarr/database/rescanarr.sqlite3` on the host. The worker also writes `progress.html` beside the database directory and rotates its logs under `logs/`. Keep the entire appdata mount on upgrades and restarts. Stop Rescanarr before copying the database to another location. Use separate config mounts for different Radarr instances.
-
-### Dashboard and testing
-
-Open `http://<docker-host>:9898/` on your LAN. Change the host port by editing the left side of `9898:9898` in Compose. Use `127.0.0.1:9898:9898` when an existing local reverse proxy serves the page. The dashboard shows the total SABnzbd download and post-processing queues across all categories, with up to three jobs from each queue. Post-processing uses SABnzbd’s read-only history API to display active and queued jobs and their reported stage. Scan eligibility still follows the download queue and its global pause, including SABnzbd’s pause during post-processing when enabled. [SABnzbd history API](https://sabnzbd.org/wiki/configuration/5.2/api#history-output)
-
-The dashboard shows the total Radarr library size separately from the pass totals. That count refreshes about once an hour, including in dry run, and includes movies excluded by the file age or search cooldown. The pass and SABnzbd queues stack at full width, giving long filenames room to stay on one line when they fit. **Rescanarr last 10 searches** shows the latest actual lookup for each of the ten most recently searched movies, with its time and result. Dry run can display saved searches. **Rescanarr recent imports** shows only downloads that Rescanarr tracked and matched to the intended movie. Use Radarr History to see imports from all sources. Movie titles link to Radarr when the worker has their Radarr slug. Older entries gain links when the worker sees those movies again. The report also links directly to Radarr Queue, Radarr History, and SABnzbd.
-
-The HTTP listener serves only the progress page. It does not serve files from the config directory or make requests on behalf of the browser. The page reloads every minute. A standalone deployment can set `RESCANARR_WEB_PORT=0` to turn off the HTTP listener and keep the HTML file.
-
-Run one grab-enabled scanner at a time. For a side-by-side test, leave Library Scan active and set `RESCANARR_DRY_RUN: "true"` in Compose. The dashboard shows a dry-run preview above the SABnzbd queues. The preview is held in memory and does not create a database or write a report file. Before switching grab-enabled scanners, stop the current one and let its submitted Radarr work settle.
-
-For rollback, stop the worker, review any unconfirmed submission in the report and Radarr, then restore the previous image and its configuration. Retain the appdata mount and Radarr database so the worker’s records and Radarr search timestamps survive.
+Use the dashboard at `http://<docker-host>:9898/` or bind the published port to loopback when running a local reverse proxy. The appliance shows the full download queue and post-processing totals across all SABnzbd categories and up to three jobs from each queue. The post-processing view uses the SABnzbd history response. SABnzbd’s download pause applies during post-processing when configured on that server. Dashboard and [diagnostic API](docs/diagnostics.md) share the same LAN or reverse-proxy boundary. Place proxy authentication in front of the dashboard and API when access should be restricted.
 
 ## Development checks
 
-Run from the repository root with Python 3.11 and [requirements.txt](requirements.txt) installed.
+Use Python 3.11 and the dependencies in [requirements.txt](requirements.txt). The suite uses temporary appdata, mocked Radarr and SABnzbd, and ephemeral loopback HTTP listeners.
 
 ```sh
-python3 -m unittest discover -s tests
-python3 -m compileall -q app.py scan_state.py progress_report.py scheduler.py logging_setup.py
+python3 -m unittest discover -s tests -v
+python3 -m compileall -q *.py tests
 sh -n entrypoint.sh
 git diff --check
 ```
 
-| Contract | Implementation | Offline verification |
-|---|---|---|
-| Full SABnzbd queue gates search and grab | `Sabnzbd.wait_reason`, `process_movie` | Queue responses, post-search deferral, Radarr duplicate guard |
-| Whole-library progress, eligibility, and FIFO resumption | `ordered_library`, `ScanState` | Pass snapshot, hourly refresh and library size, restart, cooldown, deferred ordering, and dry run |
-| Submission and intended import outcomes | `record_submission`, `reconcile`, `Dashboard.publish` | Lost reply, late receipt, matching and mismatched imports, report output |
-| Minute polling and Compose configuration | `load_config`, `scheduler.main` | Environment-only startup settings, legacy YAML, state directory, reload, and legacy scheduler contract |
-| Read-only dashboard, recent searches, links, and queue display | `progress_report.py`, `ScanState.record_recent_search`, `Sabnzbd.read_queue`, `Sabnzbd.read_post_processing` | Download and post-processing status, recent-search retention, HTML escaping, secret redaction, and HTTP file isolation |
+With a local Docker Engine, `python3 tests/docker_smoke.py` builds a uniquely tagged image and runs preview, search-only, active recovery, import reconciliation and restart against HTTP fixtures on an internal Docker network. It uses a temporary volume and cleans up its named resources. This check requires Docker Engine and build access to the base image and dependencies.
 
-The test suite uses fixtures and temporary state. Live release selection and import depend on the operators’ Radarr and SABnzbd configuration.
+| Contract | Implementation | Offline coverage | Reference |
+| --- | --- | --- | --- |
+| Full SABnzbd gate and existing upgrade eligibility, refresh and pacing | `app.py`, `scan_state.py` | Queue parser, polling, FIFO, cooldown, post-search recheck, progress | [Operating modes](#operating-modes) |
+| Finite recovery, candidate ranking, posting budgets, native retry and mode switching | `recovery_worker.py`, `release_policy.py`, `downloads.py` | Recovery search-only transition, ranking and multiple reasons, retry cap, native replacement, ambiguous/wrong import, explicit second pass | [Recovery](docs/recovery.md) |
+| Migration and outcome NFOs | `migration.py`, `outcome_notes.py` | Schema validation, row parity, transactional rollback, repeatability and NFO reconstruction | [Migration](docs/migration.md) |
+| Diagnostic JSON, dashboard and API isolation | `reporting.py`, `progress_report.py` | Filters, redaction, pagination-free pass retrieval, read-only HTTP, saved historical pass, queue rendering | [Diagnostics](docs/diagnostics.md) |
+| Configuration and container | `app.load_config`, `scheduler.py`, `Dockerfile` | Startup validation and shared scheduler regression. Container smoke requires a Docker host. | [Configure and run](#configure-and-run) |
+
+Live Radarr and SABnzbd behavior depends on installed versions, indexer results, and operator configuration.

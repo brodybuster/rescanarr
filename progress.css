@@ -118,3 +118,8 @@ body { margin: 0; background: light-dark(#edf0eb,#141915); color-scheme: light d
 @media (max-width: 580px) {
   #rescanarr-progress { margin: 0; border-radius: 0; }
 }
+
+#history-pass { max-width: 100%; font: inherit; }
+#history-outcomes details { margin-top: .6rem; }
+#history-outcomes summary { cursor: pointer; }
+#history-outcomes li { margin-block: .3rem; overflow-wrap: anywhere; }

@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 
-import fcntl
 import logging
 import os
 import re
@@ -13,18 +12,21 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 import requests
-import yaml
 
 from logging_setup import setup_application_logger
 from progress_report import DASHBOARD, PostProcessingSnapshot, QueueJob, QueueSnapshot
-from scan_state import PASS_RECHECK_SECONDS, ScanState, posting_key
+from scan_state import PASS_RECHECK_SECONDS, SEARCH_ORDER, ScanState, recent_searches
+from library_state import api_error, blocked, clean, diagnostic, state_lock, tried
+from release_policy import empty_outcome, evaluate, search_report
+import downloads
+import recovery_worker
+from reporting import open_report
 
-CONFIG_PATH = Path("/config/config.yaml")
+CONFIG_PATH = Path("/config")
 POLL_SECONDS = 60
-RECEIPT_TIMEOUT = 15 * 60
-IMPORT_TIMEOUT = 24 * 60 * 60
+RECEIPT_TIMEOUT = downloads.RECEIPT_TIMEOUT
 API_ERRORS = (requests.RequestException, ValueError, KeyError, TypeError)
-dry_run_library = None
+preview_cache = None
 
 
 @dataclass
@@ -33,12 +35,14 @@ class AppConfig:
     api_key: str
     sabnzbd_url: str
     sabnzbd_api_key_file: Path | None = None
-    state_dir: Path = CONFIG_PATH.parent / "database"
-    report_dir: Path = CONFIG_PATH.parent
+    state_dir: Path = CONFIG_PATH / "database"
+    report_dir: Path = CONFIG_PATH
     ignore_tag_name: str = "ignore"
     minimum_age_days: int = 0
     search_cooldown_days: int = 30
-    dry_run: bool = False
+    mode: str = "upgrade"
+    execution: str = "preview"
+    allow_radarr_retries: bool = False
     request_timeout: int = 60
     sabnzbd_api_key: str = ""
     radarr_web_url: str = ""
@@ -112,25 +116,22 @@ def load_config(path: Path) -> AppConfig:
         "radarr_url": "RADARR_URL", "api_key": "RADARR_API_KEY", "sabnzbd_url": "SABNZBD_URL",
         "sabnzbd_api_key": "SABNZBD_API_KEY", "sabnzbd_api_key_file": "SABNZBD_API_KEY_FILE",
         "ignore_tag_name": "RESCANARR_IGNORE_TAG_NAME", "minimum_age_days": "RESCANARR_MINIMUM_AGE_DAYS",
-        "search_cooldown_days": "RESCANARR_SEARCH_COOLDOWN_DAYS", "dry_run": "RESCANARR_DRY_RUN",
+        "search_cooldown_days": "RESCANARR_SEARCH_COOLDOWN_DAYS", "mode": "RESCANARR_MODE",
+        "execution": "RESCANARR_EXECUTION", "allow_radarr_retries": "RESCANARR_ALLOW_RADARR_RETRIES",
         "request_timeout": "RESCANARR_REQUEST_TIMEOUT", "radarr_web_url": "RADARR_WEB_URL",
         "sabnzbd_web_url": "SABNZBD_WEB_URL", "web_port": "RESCANARR_WEB_PORT",
     }
-    raw = {}
-    core = ("RADARR_URL", "RADARR_API_KEY", "SABNZBD_URL")
-    supplied = all(os.environ.get(key) for key in core) and (
-        os.environ.get("SABNZBD_API_KEY") or os.environ.get("SABNZBD_API_KEY_FILE")
-    )
-    if not supplied and path.exists():
-        try:
-            raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except yaml.YAMLError:
-            raise ValueError("config.yaml is not valid YAML") from None
-        if not isinstance(raw, dict):
-            raise ValueError("config.yaml must contain a mapping")
-    for field, name in settings.items():
-        if value := os.environ.get(name):
-            raw[field] = value
+    unknown = sorted(key for key in os.environ if key.startswith("RESCANARR_") and key not in settings.values())
+    if unknown:
+        raise ValueError(f"Unsupported configuration: {', '.join(unknown)}. "
+                         "Use RESCANARR_MODE and RESCANARR_EXECUTION to select worker behavior.")
+    raw = {field: os.environ[name] for field, name in settings.items() if name in os.environ}
+    mode = raw.get("mode", "upgrade")
+    execution = raw.get("execution", "preview")
+    if mode not in ("upgrade", "recovery"):
+        raise ValueError("RESCANARR_MODE must be upgrade or recovery")
+    if execution not in ("preview", "search-only", "active"):
+        raise ValueError("RESCANARR_EXECUTION must be preview, search-only, or active")
 
     required = ("radarr_url", "api_key", "sabnzbd_url")
     missing = [settings[key] for key in required if not isinstance(raw.get(key), str) or not raw[key].strip()]
@@ -164,14 +165,16 @@ def load_config(path: Path) -> AppConfig:
         radarr_url=radarr_url,
         api_key=raw["api_key"].strip(),
         sabnzbd_url=sabnzbd_url,
-        sabnzbd_api_key_file=path.parent / key_file if key_file else None,
+        sabnzbd_api_key_file=path / key_file if key_file else None,
         sabnzbd_api_key=sab_key,
         radarr_web_url=service_url(raw.get("radarr_web_url") or radarr_url, "RADARR_WEB_URL"),
         sabnzbd_web_url=service_url(raw.get("sabnzbd_web_url") or sabnzbd_url, "SABNZBD_WEB_URL"),
-        state_dir=path.parent / "database",
-        report_dir=path.parent,
+        state_dir=path / "database",
+        report_dir=path,
         ignore_tag_name=str(raw.get("ignore_tag_name", "ignore")),
-        dry_run=parse_bool(raw.get("dry_run", False), "dry_run"),
+        mode=mode, execution=execution,
+        allow_radarr_retries=parse_bool(raw.get("allow_radarr_retries", False),
+                                        "RESCANARR_ALLOW_RADARR_RETRIES"),
         **numeric,
     )
 
@@ -189,7 +192,7 @@ def get_poll_interval(config: AppConfig) -> int:
 
 def start_web_server(config: AppConfig, logger: logging.Logger) -> None:
     if config.web_port:
-        DASHBOARD.serve(config.report_dir, config.web_port, logger)
+        DASHBOARD.serve(config.web_port, logger, config=config)
 
 
 def setup_logging(config_path: Path) -> tuple[logging.Logger, Path]:
@@ -197,7 +200,7 @@ def setup_logging(config_path: Path) -> tuple[logging.Logger, Path]:
     logger, log_file = setup_application_logger(
         app_name="rescanarr",
         log_filename="rescanarr.log",
-        log_dir=config_path.parent / "logs",
+        log_dir=config_path / "logs",
     )
 
     return logger, log_file
@@ -275,26 +278,68 @@ class RadarrClient:
                 raise ValueError("Incomplete Radarr download history")
             page += 1
 
-    def check_download_client(self):
+    def download_client(self):
         clients = [row for row in self.get("downloadclient")
                    if row.get("enable") is True and row.get("protocol") == "usenet"]
         if len(clients) != 1 or clients[0].get("implementation") != "Sabnzbd":
-            return "Expected exactly one enabled Usenet client in Radarr, using SABnzbd"
-        if self.get("config/downloadclient").get("enableCompletedDownloadHandling") is not True:
-            return "Radarr Completed Download Handling is disabled"
+            raise ValueError("Expected exactly one enabled Usenet client in Radarr, using SABnzbd")
+        config = self.get("config/downloadclient")
+        if config.get("enableCompletedDownloadHandling") is not True:
+            raise ValueError("Radarr Completed Download Handling is disabled")
+        return clients[0], config
+
+    def check_download_client(self):
+        try:
+            self.download_client()
+        except ValueError as error:
+            return str(error)
         return None
 
-    def find_release(self, movie_id):
+    def releases(self, movie_id):
         releases = self.get("release", movieId=movie_id)
         if not isinstance(releases, list) or any(not isinstance(row, dict) for row in releases):
             raise ValueError("Invalid Radarr release response")
-        return next((row for row in releases if (
-            row.get("approved") is True and row.get("downloadAllowed") is True
-            and row.get("rejected") is False and row.get("temporarilyRejected") is False
-            and row.get("mappedMovieId") == movie_id and row.get("protocol") == "usenet"
-            and isinstance(row.get("guid"), str) and row["guid"]
-            and type(row.get("indexerId")) is int and row["indexerId"] > 0
-        )), None)
+        return releases
+
+    def recovery_client(self, allow_retries):
+        client, config = self.download_client()
+        if (not allow_retries and config.get("autoRedownloadFailed") is not False
+                and config.get("autoRedownloadFailedFromInteractiveSearch") is not False):
+            raise ValueError("Radarr interactive retries are enabled. Set RESCANARR_ALLOW_RADARR_RETRIES "
+                             "or disable Radarr interactive retries.")
+        return client["id"]
+
+    def active_searches(self):
+        movies = set()
+        for command in self.get("command"):
+            if (command.get("name") in ("MoviesSearch", "MovieSearch")
+                    and command.get("status") in ("queued", "started", "running")):
+                body = command.get("body") or {}
+                movies.update(body.get("movieIds") or [])
+                if type(body.get("movieId")) is int:
+                    movies.add(body["movieId"])
+        return movies
+
+    def queue_items(self):
+        page = 1
+        while True:
+            result = self.get("queue", page=page, pageSize=100)
+            rows, total = result["records"], result["totalRecords"]
+            if not isinstance(rows, list) or type(total) is not int or total < 0:
+                raise ValueError("Invalid Radarr queue response")
+            yield from rows
+            if page * 100 >= total:
+                return
+            if not rows:
+                raise ValueError("Incomplete Radarr queue response")
+            page += 1
+
+    def override(self, movie_id, release, client_id):
+        self.request("POST", "release", json={
+            "guid": release["guid"], "indexerId": release["indexerId"], "movieId": movie_id,
+            "quality": release["quality"], "languages": release["languages"],
+            "shouldOverride": True, "downloadClientId": client_id,
+        })
 
     def grab(self, release):
         response = self.request("POST", "release", json={
@@ -358,14 +403,31 @@ class Sabnzbd:
             elif slots or total:
                 reason = "SABnzbd download queue has jobs"
             jobs = tuple(QueueJob(
-                str(slot.get("filename") or "Unnamed job"), str(slot.get("cat") or "Default"),
-                str(slot.get("status") or "Unknown"), slot.get("percentage"), str(slot.get("timeleft") or ""),
+                clean(str(slot.get("filename") or "Unnamed job"), (key,)), clean(str(slot.get("cat") or "Default"), (key,)),
+                clean(str(slot.get("status") or "Unknown"), (key,)), clean(slot.get("percentage"), (key,)),
+                clean(str(slot.get("timeleft") or ""), (key,)),
             ) for slot in slots[:3])
             return QueueSnapshot(checked_at, reason, total, paused or paused_all,
-                                 str(queue.get("timeleft") or ""), jobs)
+                                 clean(str(queue.get("timeleft") or ""), (key,)), jobs)
         except API_ERRORS + (AttributeError,):
             # Request exceptions can contain the authenticated URL.
             return QueueSnapshot(checked_at, "Could not verify the SABnzbd queue")
+
+    def failure_detail(self, download_id):
+        try:
+            key = self.read_key()
+            if not re.fullmatch(r"[A-Za-z0-9]{32}", key):
+                return None
+            response = requests.get(self.url, params={
+                "mode": "history", "output": "json", "limit": 100, "apikey": key,
+            }, timeout=10, allow_redirects=False)
+            if response.status_code != 200:
+                return None
+            row = next((item for item in response.json()["history"]["slots"]
+                        if downloads.same_id(item.get("nzo_id"), download_id)), None)
+            return row.get("fail_message") if row else None
+        except (OSError, UnicodeError, AttributeError, *API_ERRORS):
+            return None
 
     def read_post_processing(self):
         checked_at = int(time.time())
@@ -389,8 +451,9 @@ class Sabnzbd:
             if any(not isinstance(row, dict) for row in rows):
                 return unavailable
             jobs = tuple(QueueJob(
-                str(row.get("name") or row.get("nzb_name") or "Unnamed job"),
-                str(row.get("category") or "Default"), str(row.get("status") or "Unknown"), None, "",
+                clean(str(row.get("name") or row.get("nzb_name") or "Unnamed job"), (key,)),
+                clean(str(row.get("category") or "Default"), (key,)),
+                clean(str(row.get("status") or "Unknown"), (key,)), None, "",
             ) for row in rows if str(row.get("status", "")).casefold() not in {"completed", "failed"})
             return PostProcessingSnapshot(checked_at, total, jobs)
         except API_ERRORS + (OSError, AttributeError):
@@ -441,50 +504,10 @@ def ordered_library(config, client):
         reason = ineligible_reason(movie, ignore_tag, config.minimum_age_days)
         if reason is None and was_searched_recently(movie, config.search_cooldown_days):
             reason = "Radarr search cooldown"
-        title = str(movie.get("title", "Unknown"))
+        title = clean(str(movie.get("title", "Unknown")), (config.api_key, config.sabnzbd_api_key))
         sort_key = (last is not None, last or earliest, added or earliest, title.casefold())
-        movies.append((sort_key, (movie["id"], title, reason, movie.get("titleSlug"))))
+        movies.append((sort_key, (movie["id"], title, reason, clean(movie.get("titleSlug"), (config.api_key, config.sabnzbd_api_key)))))
     return [entry for _, entry in sorted(movies, key=lambda item: item[0])]
-
-
-def reconcile(scan, client):
-    for item in scan.outstanding():
-        download_id = item["download_id"]
-        if not download_id:
-            receipts = client.movie_history(item["movie_id"])
-            receipt = next((event for event in receipts if (
-                event["id"] > item["history_id"] and event["eventType"] == "grabbed"
-                and event.get("downloadId")
-                and isinstance((event.get("data") or {}).get("guid"), str)
-                and posting_key(event["data"]["guid"]) == item["posting"]
-                and str((event.get("data") or {}).get("indexerId")) == str(item["indexer_id"])
-            )), None)
-            if receipt is None:
-                if time.time() - item["submitted_at"] >= RECEIPT_TIMEOUT:
-                    scan.mark(item, "submission_unknown", "No matching Radarr grab receipt. Review required.")
-                continue
-            download_id = receipt["downloadId"]
-            scan.mark(item, "grab_confirmed", "Radarr confirmed the grab", download_id)
-
-        events = [event for event in client.download_history(download_id)
-                  if event.get("downloadId") == download_id and event["id"] > item["history_id"]]
-        imports = [event for event in events if event["eventType"] == "downloadFolderImported"]
-        if any(event.get("movieId") == item["movie_id"] for event in imports):
-            scan.mark(item, "imported", "Radarr confirmed the import for this movie")
-        elif any(type(event.get("movieId")) is int and event["movieId"] > 0 for event in imports):
-            scan.mark(item, "imported_elsewhere", "Radarr imported this download into a different movie")
-        elif failures := [event for event in events if event["eventType"] == "downloadFailed"]:
-            event = max(failures, key=lambda row: row["id"])
-            message = str((event.get("data") or {}).get("message", ""))
-            if re.search(r"missing articles|repair blocks|aborted, cannot be completed", message, re.I):
-                detail = "SABnzbd could not obtain enough Usenet articles or repair blocks"
-            elif re.search(r"unpack|post.processing", message, re.I):
-                detail = "SABnzbd post-processing failed"
-            else:
-                detail = "Radarr recorded a download failure. See the movie's Radarr history."
-            scan.mark(item, "failed", detail)
-        elif time.time() - item["submitted_at"] >= IMPORT_TIMEOUT:
-            scan.mark(item, "import_unconfirmed", "No matching Radarr import. Review required.")
 
 
 def process_movie(config, client, sab, scan, item):
@@ -493,23 +516,23 @@ def process_movie(config, client, sab, scan, item):
     movie = client.movie(movie_id)
     scan.remember_title_slug(movie)
     reason = ineligible_reason(movie, ignore_tag, config.minimum_age_days)
-    if reason is None and not item["searched"] and was_searched_recently(movie, config.search_cooldown_days):
+    if (reason is None and not item["searched"] and not own_diagnostic_lookup(scan, item, movie)
+            and was_searched_recently(movie, config.search_cooldown_days)):
         reason = "Radarr search cooldown"
     if reason:
         scan.mark(item, "skipped", reason)
         return
 
-    if client.has_queue_item(movie_id):
-        scan.defer(item, "Radarr already has this movie in its queue")
+    if blocked(scan.db, movie_id):
+        scan.mark(item, "skipped", "An earlier submission or Radarr retry still needs review")
+        return
+    if client.has_queue_item(movie_id) or movie_id in client.active_searches():
+        scan.defer(item, "Radarr already has this movie in its queue or command list")
         return
     scan.begin_search(item, POLL_SECONDS)
     scan.status("Searching Radarr")
     publish_progress(config, sab, **scan.report_data())
-    try:
-        release = client.find_release(movie_id)
-    except API_ERRORS as error:
-        scan.record_recent_search(movie, f"Search failed ({type(error).__name__})")
-        raise
+    release, _ = upgrade_search(config, client, scan, item, movie)
     scan.record_recent_search(movie, "Suitable release found" if release is not None else "No suitable upgrade")
     if release is None:
         scan.mark(item, "no_upgrade", "Radarr returned no suitable release")
@@ -531,25 +554,102 @@ def process_movie(config, client, sab, scan, item):
     if any(original_file.get(key) != current_file.get(key) for key in file_fields):
         scan.defer(item, "Installed movie quality changed during the search")
         return
-    if client.has_queue_item(movie_id):
-        scan.defer(item, "This movie entered the Radarr queue during the search")
+    if client.has_queue_item(movie_id) or movie_id in client.active_searches() or blocked(scan.db, movie_id):
+        scan.defer(item, "This movie entered the Radarr queue during the search or is already being handled")
         return
 
-    history_id = max((event["id"] for event in client.movie_history(movie_id)), default=0)
+    history = client.movie_history(movie_id)
+    if downloads.unfinished_grab(scan.db, movie_id, history):
+        scan.defer(item, "Radarr has a recent grab awaiting a download or import outcome")
+        return
+    history_id = max((event["id"] for event in history), default=0)
     reason = sab.wait_reason()
     if reason:
         scan.defer(item, reason)
         scan.status(reason)
         return
-    scan.record_submission(item, release, history_id, POLL_SECONDS)
+    attempt = scan.record_submission(item, release, history_id, POLL_SECONDS)
     try:
         client.grab(release)
-    except API_ERRORS:
-        # The client may already have accepted the download. Reconcile before retrying anything.
-        scan.mark(item, "submitting", "Radarr reply uncertain. Waiting for a matching grab receipt.")
+    except API_ERRORS as error:
+        evidence = api_error(error)
+        detail = evidence.get("api_message") or evidence.get("http_status") or evidence["api_error"]
+        downloads.observe(scan, attempt, "radarr_submission", str(detail))
+        downloads.update(scan, attempt, "awaiting_confirmation", f"Radarr reply uncertain ({detail})")
     else:
-        scan.mark(item, "submitting", "Radarr accepted the request. Waiting for a matching grab receipt.")
+        downloads.observe(scan, attempt, "radarr_submission", "Radarr accepted the request")
+        downloads.update(scan, attempt, "awaiting_confirmation", "Radarr accepted the request")
     scan.status("Waiting for Radarr to confirm the previous submission")
+
+
+def own_diagnostic_lookup(scan, item, movie):
+    last_search = parse_iso_datetime(get_movie_last_search_time(movie))
+    if last_search is None:
+        return False
+    row = scan.db.execute("""
+        SELECT max(searched_at) FROM diagnostics WHERE mode='upgrade' AND pass_id=? AND movie_id=?
+          AND execution='search-only' AND outcome!='search_api_failure'
+    """, (item["pass_id"], item["movie_id"])).fetchone()
+    # A later independent Radarr search still owns the configured cooldown.
+    return row[0] is not None and int(last_search.timestamp()) <= row[0]
+
+
+def upgrade_search(config, client, scan, item, movie):
+    movie_id, pass_id = item["movie_id"], item["pass_id"]
+    current = movie.get("movieFile") or {}
+    if not current and movie.get("hasFile") and movie.get("movieFileId"):
+        try:
+            details = client.get(f"moviefile/{movie['movieFileId']}")
+            if isinstance(details, dict):
+                current = details
+        except API_ERRORS:
+            pass
+    try:
+        ranked, rows = evaluate("upgrade", movie_id, current, client.releases(movie_id),
+                                attempted=tried(scan.db, "upgrade", pass_id, movie_id))
+    except API_ERRORS as error:
+        diagnostic(scan.db, config, pass_id, movie_id, "search_api_failure", api_error(error))
+        scan.record_recent_search(movie, f"Search failed ({type(error).__name__})")
+        raise
+    report = search_report("upgrade", current, ranked, rows)
+    report.update(year=movie.get("year"), original_filename=recovery_worker.file_name(current))
+    if ranked:
+        report["selected"] = ranked[0][1]
+        report["selection_reason"] = "first_approved_in_radarr_order"
+    diagnostic(scan.db, config, pass_id, movie_id,
+               "candidate_selected" if ranked else empty_outcome(report), report)
+    return ranked[0][0] if ranked else None, report
+
+
+def upgrade_diagnostics(config, scan, client):
+    if not scan.search_due():
+        return
+    if scan.library_check_due():
+        library = ordered_library(config, client)
+        active = scan.active_pass_id()
+        if active:
+            scan.append_new_movies(active, library)
+        else:
+            scan.snapshot(library)
+    item = scan.db.execute("""
+        SELECT m.* FROM movies m WHERE m.pass_id=(SELECT max(id) FROM passes)
+          AND m.state IN ('pending','deferred')
+          AND NOT EXISTS (SELECT 1 FROM diagnostics d WHERE d.mode='upgrade'
+            AND d.pass_id=m.pass_id AND d.movie_id=m.movie_id AND d.execution='search-only')
+        ORDER BY m.position LIMIT 1
+    """).fetchone()
+    if not item:
+        scan.status("No upgrade diagnostics remaining for this pass")
+        return
+    movie = client.movie(item["movie_id"])
+    with scan.db:
+        scan.set_cooldown(POLL_SECONDS)
+    if movie:
+        release, _ = upgrade_search(config, client, scan, item, movie)
+        scan.record_recent_search(movie, "Suitable release found" if release else "No suitable upgrade")
+    else:
+        diagnostic(scan.db, config, item["pass_id"], item["movie_id"], "ineligible", {"reason": "Movie removed"})
+    scan.status("Upgrade diagnostic recorded")
 
 
 def publish_progress(config, sab, **report):
@@ -557,67 +657,98 @@ def publish_progress(config, sab, **report):
 
 
 def preview_library(config, client, logger):
-    global dry_run_library
+    global preview_cache
     now = time.time()
-    scope = (config.radarr_url, config.ignore_tag_name, config.minimum_age_days, config.search_cooldown_days)
-    previous = dry_run_library if dry_run_library and dry_run_library[0] == scope else None
+    scope = (config.mode, config.radarr_url, config.ignore_tag_name, config.minimum_age_days, config.search_cooldown_days)
+    previous = preview_cache if preview_cache and preview_cache[0] == scope else None
     if previous and previous[1] > now:
         return previous[2]
     try:
-        movies = ordered_library(config, client)
+        movies = (ordered_library(config, client) if config.mode == "upgrade" else client.movies())
     except API_ERRORS as error:
-        logger.warning("[DRY RUN] Library refresh will retry (%s)", type(error).__name__)
+        logger.warning("[PREVIEW] Library refresh will retry (%s)", type(error).__name__)
         return previous[2] if previous else None
-    dry_run_library = (scope, now + PASS_RECHECK_SECONDS, movies)
+    preview_cache = (scope, now + PASS_RECHECK_SECONDS, movies)
     return movies
 
 
 def run_once(config: AppConfig, logger: logging.Logger) -> None:
     client = RadarrClient(config.radarr_url, config.api_key, config.request_timeout)
     sab = Sabnzbd(config.sabnzbd_url, config.sabnzbd_api_key_file, config.sabnzbd_api_key)
-    if config.dry_run:
+    if config.execution == "preview":
         reason = sab.poll()
         movies = preview_library(config, client, logger)
         library_size = len(movies) if movies is not None else None
-        item, searches = ScanState.preview(config.state_dir, config.radarr_url)
-        if reason:
-            logger.info("[DRY RUN] Waiting | %s", reason)
-            publish_progress(config, sab, status=reason, library_size=library_size, searches=searches)
+        if config.mode == "recovery":
+            with open_report(config.state_dir, config.radarr_url) as db:
+                snapshot = recovery_worker.latest_pass(db) if db else None
+                item = (recovery_worker.next_movie(db, snapshot["id"])
+                        if snapshot and snapshot["completed_at"] is None else None)
+            publish_progress(config, sab, status=reason or (
+                "Would search the next recovery movie" if item else
+                "Recovery snapshot has no ready work" if snapshot else "Initialize or migrate a recovery snapshot"),
+                library_size=library_size, next_movie=dict(title=item["title"], title_slug=None) if item else None)
             return
-        if item is None and movies is not None:
+        with open_report(config.state_dir, config.radarr_url) as db:
+            item = db.execute("SELECT movie_id,title,title_slug FROM movies " + SEARCH_ORDER).fetchone() if db else None
+            searches = recent_searches(db) if db else []
+        if item is None and movies is not None and not reason:
             item = next(((movie_id, title, slug) for movie_id, title, reason, slug in movies
                          if reason is None), None)
-        if item:
-            logger.info("[DRY RUN] Would search movie %s | %s", *item[:2])
-            publish_progress(config, sab, status="Would search the next movie",
-                             next_movie={"title": item[1], "title_slug": item[2]}, library_size=library_size,
-                             searches=searches)
-        else:
-            status = "Radarr library unavailable" if movies is None else "No eligible movie"
-            logger.info("[DRY RUN] %s", status)
-            publish_progress(config, sab, status=status, library_size=library_size, searches=searches)
+        publish_progress(config, sab, status=reason or ("Would search the next movie" if item else
+                         "Radarr library unavailable" if movies is None else "No eligible movie"),
+                         next_movie=dict(title=item[1], title_slug=item[2]) if item else None,
+                         library_size=library_size, searches=searches)
         return
 
-    config.state_dir.mkdir(parents=True, exist_ok=True)
-    with (config.state_dir / "rescanarr.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            logger.info("Another Rescanarr process is using this scan state")
-            return
-        with closing(ScanState(config.state_dir, config.radarr_url, logger)) as scan:
+    try:
+        with state_lock(config.state_dir), closing(ScanState(config.state_dir, config.radarr_url, logger)) as scan:
+            scan.secrets = (config.api_key, config.sabnzbd_api_key)
             try:
-                run_scan(config, client, sab, scan)
+                scan.secrets += (sab.read_key(),)
+            except (OSError, UnicodeError):
+                pass
+            # HTTP failures are represented by status/type in diagnostics, even for malformed responses.
+            scan.secrets = tuple(secret for secret in scan.secrets if isinstance(secret, str))
+            try:
+                reason = sab.poll()
+                downloads.reconcile(scan, client, sab, config.allow_radarr_retries)
+                recovery_worker.settle_native(scan, client)
+                try:
+                    recovery_worker.reconcile_late(scan, client)
+                except API_ERRORS as error:
+                    logger.warning("Late import history check will retry (%s)", type(error).__name__)
+                snapshot = recovery_worker.latest_pass(scan.db)
+                if snapshot:
+                    recovery_worker.finish_pass(scan.db, snapshot)
+                if config.mode == "recovery":
+                    if config.execution == "active" and scan.awaiting_receipt():
+                        scan.status("Waiting for Radarr to confirm the previous submission")
+                    else:
+                        recovery_worker.tick(config, scan, client, sab, reason if config.execution == "active" else None)
+                elif config.execution == "search-only":
+                    upgrade_diagnostics(config, scan, client)
+                else:
+                    run_scan(config, client, sab, scan, reason)
             except API_ERRORS as error:
                 scan.status(f"Waiting for Radarr ({type(error).__name__})")
                 raise
             finally:
-                publish_progress(config, sab, **scan.report_data())
+                report = scan.report_data()
+                if config.mode == "recovery":
+                    snapshot = recovery_worker.latest_pass(scan.db)
+                    item = (recovery_worker.next_movie(scan.db, snapshot["id"],
+                                                       search_only=config.execution == "search-only")
+                            if snapshot and snapshot["completed_at"] is None else None)
+                    report["next_movie"] = dict(title=item["title"], title_slug=None) if item else None
+                publish_progress(config, sab, **report)
+            from outcome_notes import publish_passes
+            publish_passes(scan.db, config.report_dir)
+    except BlockingIOError:
+        logger.info("Another Rescanarr process is using this scan state")
 
 
-def run_scan(config, client, sab, scan):
-    reason = sab.poll()
-    reconcile(scan, client)
+def run_scan(config, client, sab, scan, reason):
     active_pass_id = scan.active_pass_id()
     library_check_due = scan.library_check_due()
     search_due = scan.search_due()

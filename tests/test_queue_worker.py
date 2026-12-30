@@ -9,7 +9,6 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import requests
-import yaml
 
 import app
 import scheduler
@@ -102,21 +101,25 @@ class WorkerTests(unittest.TestCase):
         self.path = Path(folder)
         self.config = app.AppConfig("http://radarr.test", "fixture", "http://sab.test",
                                     self.path / "key", state_dir=self.path / "database",
-                                    report_dir=self.path)
+                                    report_dir=self.path, execution="active")
         self.logger = Mock(spec=logging.Logger)
         self.client = self.enterContext(patch("app.RadarrClient")).return_value
         self.sab = self.enterContext(patch("app.Sabnzbd")).return_value
         self.clock = self.enterContext(patch("app.time.time", return_value=1_800_000_000))
-        self.enterContext(patch("app.dry_run_library", None))
+        self.enterContext(patch("app.preview_cache", None))
         self.movies = {1: movie(1, title="<Movie One>"), 2: movie(2)}
         self.client.movies.side_effect = lambda: list(self.movies.values())
         self.client.movie.side_effect = lambda movie_id: self.movies[movie_id].copy()
         self.client.get.return_value = [{"id": 5, "label": "ignore"}]
         self.client.check_download_client.return_value = None
         self.client.has_queue_item.return_value = False
+        self.client.active_searches.return_value = set()
         self.client.movie_history.return_value = []
         self.client.download_history.return_value = []
-        self.client.find_release.return_value = RELEASE
+        lookup = self.client.releases
+        lookup.return_value = [RELEASE]
+        lookup.side_effect = lambda movie_id: [{**release, "mappedMovieId": movie_id}
+                                                for release in lookup.return_value]
         self.sab.wait_reason.return_value = None
         self.sab.poll.side_effect = lambda: self.sab.wait_reason()
 
@@ -141,10 +144,10 @@ class WorkerTests(unittest.TestCase):
         self.movies[1]["lastSearchTime"] = datetime.now(timezone.utc).isoformat()
         self.sab.wait_reason.side_effect = ["SABnzbd downloads are paused"]
         self.tick(60)
-        self.client.find_release.assert_called_once_with(1)
+        self.client.releases.assert_called_once_with(1)
         self.sab.wait_reason.side_effect = None
         self.tick(60)
-        self.assertEqual([call.args[0] for call in self.client.find_release.call_args_list], [1, 1])
+        self.assertEqual([call.args[0] for call in self.client.releases.call_args_list], [1, 1])
         self.client.grab.assert_called_once_with(RELEASE)
 
     def test_fifo_survives_reopen_and_repeated_deferral(self):
@@ -160,11 +163,11 @@ class WorkerTests(unittest.TestCase):
         self.sab.wait_reason.side_effect = [None, "busy", None, "busy"]
         self.tick()
         self.tick(60)
-        self.assertEqual([call.args[0] for call in self.client.find_release.call_args_list], [2, 2])
+        self.assertEqual([call.args[0] for call in self.client.releases.call_args_list], [2, 2])
         self.assertEqual([row["deferred_at"] for row in self.rows()], [2, 1])
 
     def test_no_release_observes_cooldown_and_preserves_snapshot(self):
-        self.client.find_release.return_value = None
+        self.client.releases.return_value = []
         self.movies[2] = movie(2, tags=[5])
         self.movies[3] = movie(3, lastSearchTime=datetime.now(timezone.utc).isoformat())
         self.movies[4] = movie(4, title="Z")
@@ -173,14 +176,17 @@ class WorkerTests(unittest.TestCase):
                          [(1, "no_upgrade"), (2, "skipped"), (4, "pending"), (3, "skipped")])
         self.movies[5] = movie(5)
         self.tick(59)
-        self.client.find_release.assert_called_once_with(1)
+        self.client.releases.assert_called_once_with(1)
         self.tick(1)
-        self.assertEqual([c.args[0] for c in self.client.find_release.call_args_list], [1, 4])
+        self.assertEqual([c.args[0] for c in self.client.releases.call_args_list], [1, 4])
 
     def test_hourly_refresh_appends_eligible_titles_while_sabnzbd_is_busy(self):
-        self.client.find_release.return_value = None
+        self.client.releases.return_value = []
         self.tick()
-        self.client.find_release.return_value = RELEASE
+        lookup = self.client.releases
+        lookup.return_value = [RELEASE]
+        lookup.side_effect = lambda movie_id: [{**release, "mappedMovieId": movie_id}
+                                                for release in lookup.return_value]
         self.sab.wait_reason.side_effect = [None, "Busy"]
         self.tick(60)
         self.sab.wait_reason.side_effect = None
@@ -199,9 +205,9 @@ class WorkerTests(unittest.TestCase):
         self.tick(3600)
         self.assertEqual(len(self.rows()), 3)
         self.sab.wait_reason.return_value = None
-        self.client.find_release.return_value = None
+        self.client.releases.return_value = []
         self.tick(60)
-        self.assertEqual([call.args[0] for call in self.client.find_release.call_args_list], [1, 2, 2])
+        self.assertEqual([call.args[0] for call in self.client.releases.call_args_list], [1, 2, 2])
 
     def test_idle_busy_worker_updates_library_count_without_creating_a_pass(self):
         self.sab.wait_reason.return_value = "Busy"
@@ -213,42 +219,42 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(self.rows(), [])
         self.assertIn("Radarr library · <strong>3</strong> movies", (self.path / "progress.html").read_text())
         self.sab.wait_reason.return_value = None
-        self.client.find_release.return_value = None
+        self.client.releases.return_value = []
         self.tick(60)
         self.assertEqual(len(self.rows()), 3)
 
-    def test_dry_run_refreshes_library_size_without_a_database(self):
+    def test_preview_refreshes_library_size_without_a_database(self):
         self.sab.wait_reason.return_value = "Busy"
-        self.tick(dry_run=True)
+        self.tick(execution="preview")
         self.assertIn("Radarr library · <strong>2</strong> movies", app.DASHBOARD.page.decode())
         self.movies[3] = movie(3, tags=[5])
-        self.tick(3599, dry_run=True)
+        self.tick(3599, execution="preview")
         self.client.movies.assert_called_once()
-        self.tick(1, dry_run=True)
+        self.tick(1, execution="preview")
         self.assertIn("Radarr library · <strong>3</strong> movies", app.DASHBOARD.page.decode())
-        self.client.find_release.assert_not_called()
+        self.client.releases.assert_not_called()
         self.assertEqual(list(self.path.iterdir()), [])
 
     def test_failed_pass_refresh_does_not_hold_existing_searches(self):
-        self.client.find_release.return_value = None
+        self.client.releases.return_value = []
         self.tick()
         self.client.movies.side_effect = requests.Timeout()
         self.tick(3600)
         self.assertEqual([row["state"] for row in self.rows()], ["no_upgrade", "no_upgrade"])
         self.assertIn("Radarr library · <strong>2</strong> movies", (self.path / "progress.html").read_text())
 
-    def test_dry_run_never_searches_or_writes_progress(self):
-        self.tick(dry_run=True)
-        self.client.find_release.assert_not_called()
+    def test_preview_never_searches_or_writes_progress(self):
+        self.tick(execution="preview")
+        self.client.releases.assert_not_called()
         self.client.grab.assert_not_called()
         self.assertEqual(list(self.path.iterdir()), [])
-        self.client.find_release.return_value = None
+        self.client.releases.return_value = []
         self.tick()
         before = (self.config.state_dir / "rescanarr.sqlite3").read_bytes()
-        self.tick(60, dry_run=True)
+        self.tick(60, execution="preview")
         self.assertEqual((self.config.state_dir / "rescanarr.sqlite3").read_bytes(), before)
         self.assertIn("No suitable upgrade", app.DASHBOARD.page.decode())
-        self.client.find_release.assert_called_once_with(1)
+        self.client.releases.assert_called_once_with(1)
 
     def test_recent_searches_keep_ten_distinct_movies_and_update_retry(self):
         self.sab.wait_reason.return_value = "Busy"
@@ -267,7 +273,9 @@ class WorkerTests(unittest.TestCase):
         def lose_response(_release):
             row = self.rows()[0]
             self.assertEqual(row["state"], "submitting")
-            self.assertNotEqual(row["posting"], RELEASE["guid"])
+            with sqlite3.connect(self.config.state_dir / "rescanarr.sqlite3") as db:
+                posting = db.execute("SELECT posting FROM download_attempts").fetchone()[0]
+                self.assertNotEqual(posting, RELEASE["guid"])
             raise requests.Timeout("POST response lost")
 
         self.client.grab.side_effect = lose_response
@@ -310,7 +318,7 @@ class WorkerTests(unittest.TestCase):
 
     def test_unconfirmed_submission_cannot_be_repeated_in_a_later_pass(self):
         self.tick()
-        self.client.find_release.return_value = None
+        self.client.releases.return_value = []
         self.tick(app.RECEIPT_TIMEOUT)
         self.assertEqual([row["state"] for row in self.rows()], ["submission_unknown", "no_upgrade"])
         self.movies[2]["lastSearchTime"] = datetime.now(timezone.utc).isoformat()
@@ -334,7 +342,7 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("changed during the search", self.rows()[0]["detail"])
 
     def test_radarr_read_errors_are_visible_and_other_movies_can_proceed(self):
-        self.client.find_release.side_effect = [requests.Timeout()] * 3 + [None]
+        self.client.releases.side_effect = [requests.Timeout()] * 3 + [[]]
         self.tick()
         for _ in range(3):
             self.tick(60)
@@ -353,7 +361,8 @@ class RadarrContractTests(unittest.TestCase):
             RELEASE,
         ]
         with patch.object(client, "request", side_effect=[choices, {"guid": "posting"}]) as request:
-            client.grab(client.find_release(1))
+            ranked, _ = app.evaluate("upgrade", 1, {}, client.releases(1))
+            client.grab(ranked[0][0])
         self.assertEqual(request.call_args_list[0].args, ("GET", "release"))
         self.assertEqual(request.call_args_list[0].kwargs, {"params": {"movieId": 1}})
         self.assertEqual(request.call_args_list[1].args, ("POST", "release"))
@@ -361,31 +370,25 @@ class RadarrContractTests(unittest.TestCase):
 
 
 class ConfigAndScheduleTests(unittest.TestCase):
-    def test_config_example_and_legacy_settings(self):
-        sample = Path(__file__).resolve().parents[1] / "config.yaml"
-        config = app.load_config(sample)
-        self.assertTrue(config.dry_run)
-        self.assertEqual(config.sabnzbd_url, "http://sabnzbd:8080")
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "config.yaml"
-            raw = yaml.safe_load(sample.read_text())
-            raw.update(cron="invalid legacy value", count=-1, max_queue_items=-1)
-            path.write_text(yaml.safe_dump(raw))
-            with patch.dict("os.environ", {}, clear=True):
-                config = app.load_config(path)
-                self.assertEqual(config.state_dir, path.parent / "database")
-                self.assertEqual(config.report_dir, path.parent)
-                self.assertEqual(app.get_poll_interval(config), 60)
-            raw.pop("sabnzbd_api_key_file")
-            path.write_text(yaml.safe_dump(raw))
-            with self.assertRaisesRegex(ValueError, "SABNZBD_API_KEY_FILE"):
-                app.load_config(path)
+    def test_config_is_environment_only_and_validates_supported_values(self):
+        from test_progress_report import ENV
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", ENV, clear=True):
+            directory = Path(folder)
+            config = app.load_config(directory)
+            self.assertEqual(config.mode, "upgrade")
+            self.assertEqual(config.execution, "preview")
+            self.assertEqual(config.state_dir, directory / "database")
+            for key, value in (("RESCANARR_MODE", "both"), ("RESCANARR_EXECUTION", "dry"),
+                               ("RESCANARR_ALLOW_RADARR_RETRIES", "perhaps"), ("RESCANARR_DRY_RUN", "true")):
+                with self.subTest(key=key), patch.dict("os.environ", {key: value}):
+                    with self.assertRaisesRegex(ValueError, key):
+                        app.load_config(directory)
 
     def test_scheduler_polls_and_reloads_while_retaining_the_cron_interface(self):
         from types import SimpleNamespace
 
         logger = Mock()
-        first, changed = {"dry_run": True}, {"dry_run": False}
+        first, changed = {"execution": "preview"}, {"execution": "active"}
         worker = SimpleNamespace(
             CONFIG_PATH=Path("fixture.yaml"), setup_logging=Mock(return_value=(logger, "log")),
             load_config=Mock(side_effect=[first, first, changed]), get_poll_interval=Mock(return_value=60),

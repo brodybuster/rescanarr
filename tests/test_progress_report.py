@@ -20,7 +20,6 @@ ENV = {
     "SABNZBD_URL": "http://sabnzbd:8080",
     "SABNZBD_API_KEY": "s" * 32,
     "SABNZBD_WEB_URL": "https://sab.example/sab",
-    "RESCANARR_DRY_RUN": "true",
 }
 
 
@@ -29,21 +28,17 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.path = Path(folder)
         self.enterContext(patch.dict("os.environ", ENV, clear=True))
-        self.config = app.load_config(self.path / "config.yaml")
+        self.config = app.load_config(self.path)
 
     def test_env_only_configuration_and_redaction(self):
         self.assertFalse((self.path / "config.yaml").exists())
         self.assertEqual(self.config.radarr_url, ENV["RADARR_URL"])
         self.assertEqual(self.config.radarr_web_url, ENV["RADARR_WEB_URL"])
         self.assertEqual(self.config.state_dir, self.path / "database")
-        self.assertTrue(self.config.dry_run)
+        self.assertEqual(self.config.execution, "preview")
         self.assertEqual(self.config.web_port, 9898)
         self.assertNotIn(ENV["RADARR_API_KEY"], repr(app.config_to_dict(self.config)))
         self.assertNotIn(ENV["SABNZBD_API_KEY"], repr(app.config_to_dict(self.config)))
-
-        # Environment-only deployments can keep an old config in the mounted directory.
-        (self.path / "config.yaml").write_text("[invalid old config")
-        self.assertEqual(app.load_config(self.path / "config.yaml"), self.config)
 
     def test_queue_and_movie_links_escape_data_and_keep_credentials_off_the_page(self):
         dashboard = Dashboard()
@@ -67,9 +62,9 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
         self.assertIn("https://radarr.example/radarr/movie/11", html)
         self.assertIn("No suitable upgrade", html)
         self.assertIn("<h2>Rescanarr downloads</h2>", html)
-        self.assertIn("<h2>Rescanarr needs attention</h2>", html)
+        self.assertIn("<h2>Needs Review</h2>", html)
         self.assertIn('<section class="surface pass pass-summary">', html)
-        self.assertIn("<h2>Dry-run preview</h2>", html)
+        self.assertIn("<h2>Preview</h2>", html)
         self.assertNotIn("<h2>Current pass</h2>", html)
         self.assertNotIn(ENV["SABNZBD_API_KEY"], html)
         self.assertNotIn(ENV["RADARR_API_KEY"], html)
@@ -84,7 +79,7 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
 
     def test_normal_mode_shows_compact_waiting_state_and_full_pass_details(self):
         dashboard = Dashboard()
-        config = replace(self.config, dry_run=False)
+        config = replace(self.config, execution="active")
         dashboard.publish(config, None, "Waiting")
         html = dashboard.page.decode()
         self.assertIn('<section class="surface pass pass-summary"><h2>Current pass</h2>', html)
@@ -125,13 +120,13 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
     def test_web_server_serves_progress_and_does_not_serve_config_files(self):
         (self.path / "config.yaml").write_text("private-host-settings")
         dashboard = Dashboard()
-        dashboard.publish(self.config, None, "Dry-run preview")
-        server = dashboard.serve(self.path, 0, logging.getLogger("test"), host="127.0.0.1")
+        dashboard.publish(self.config, None, "Preview")
+        server = dashboard.serve(0, logging.getLogger("test"), host="127.0.0.1")
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         base = f"http://127.0.0.1:{server.server_port}"
         with urlopen(base + "/", timeout=3) as response:
-            self.assertIn(b"Dry-run preview", response.read())
+            self.assertIn(b"Preview", response.read())
             self.assertEqual(response.headers["Cache-Control"], "no-store")
         with urlopen(Request(base + "/progress.html", method="HEAD"), timeout=3) as response:
             self.assertEqual(response.read(), b"")
@@ -141,34 +136,20 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
             self.assertEqual(error.exception.code, 404)
             error.exception.close()
 
-    def test_existing_progress_tables_migrate_without_resetting_rows(self):
+    def test_listener_never_serves_a_saved_progress_symlink(self):
+        private = self.path / "secret.txt"
+        private.write_text("private-host-settings")
+        (self.path / "progress.html").symlink_to(private)
+        server = Dashboard().serve(0, logging.getLogger("test"), host="127.0.0.1")
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with urlopen(f"http://127.0.0.1:{server.server_port}/progress.html", timeout=3) as response:
+            self.assertIn(b"Waiting for the first worker update", response.read())
+
+    def test_pre_unification_database_requires_fresh_appdata(self):
         directory = self.config.state_dir
         directory.mkdir()
-        db = sqlite3.connect(directory / "rescanarr.sqlite3")
-        try:
-            db.executescript("""
-                CREATE TABLE worker (
-                    id INTEGER PRIMARY KEY, radarr_url TEXT NOT NULL,
-                    next_search_at INTEGER NOT NULL DEFAULT 0,
-                    next_pass_at INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL
-                );
-                INSERT INTO worker VALUES (1, 'http://radarr:7878', 1720, 1900, 'Waiting');
-                CREATE TABLE movies (
-                    movie_id INTEGER, pass_id INTEGER, title TEXT, state TEXT, changed_at INTEGER
-                );
-                INSERT INTO movies VALUES (1, 1, 'A finished movie', 'imported', 1200);
-                INSERT INTO movies VALUES (2, 1, 'No upgrade found', 'no_upgrade', 1300);
-            """)
-        finally:
-            db.close()
-        scan = ScanState(directory, self.config.radarr_url, logging.getLogger("test"))
-        self.addCleanup(scan.close)
-        scan.remember_title_slug({"id": 1, "titleSlug": "2649"})
-        record = scan.db.execute("SELECT title, state, title_slug FROM movies WHERE movie_id = 1").fetchone()
-        self.assertEqual(tuple(record), ("A finished movie", "imported", "2649"))
-        with scan.db:
-            scan.remember_library_size(1200, 1800)
-        worker = scan.db.execute("SELECT next_pass_at, library_size, library_checked_at FROM worker").fetchone()
-        self.assertEqual(tuple(worker), (1900, 1200, 1800))
-        self.assertEqual([tuple(row) for row in scan.db.execute("SELECT movie_id, searched_at FROM recent_searches")],
-                         [(2, 1300)])
+        with sqlite3.connect(directory / "rescanarr.sqlite3") as db:
+            db.execute("CREATE TABLE worker (id INTEGER)")
+        with self.assertRaisesRegex(ValueError, "fresh appdata"):
+            ScanState(directory, self.config.radarr_url, logging.getLogger("test"))

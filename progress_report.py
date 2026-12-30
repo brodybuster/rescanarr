@@ -1,5 +1,6 @@
 """Render and serve the read-only Rescanarr progress dashboard."""
 
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime
 from html import escape
@@ -7,6 +8,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from urllib.parse import quote, urlsplit
+
+import reporting
 
 
 LABELS = {
@@ -154,9 +157,9 @@ def post_processing_panel(snapshot):
     return f'{header}{jobs}<div class="queue-note">{sample}Checked {checked}</div>'
 
 
-def pass_panel(latest, counts, dry_run):
-    if dry_run:
-        return '<h2>Dry-run preview</h2><p class="empty">No searches or grabs are submitted.</p>'
+def pass_panel(latest, counts, preview):
+    if preview and not latest:
+        return '<h2>Preview</h2><p class="empty">No searches or grabs are submitted.</p>'
     if not latest:
         return '<h2>Current pass</h2><p class="empty">Waiting for the first library snapshot.</p>'
     skipped = counts.get("skipped", 0)
@@ -177,8 +180,38 @@ def pass_panel(latest, counts, dry_run):
         <div><dt>No suitable upgrade</dt><dd>{counts.get("no_upgrade", 0):,}</dd></div>
         <div><dt>Confirmed imports</dt><dd class="positive">{counts.get("imported", 0):,}</dd></div>
         <div><dt>Tracking grab or import</dt><dd>{tracking:,}</dd></div>
-        <div><dt>Failed or needs review</dt><dd class="warning-text">{review:,}</dd></div>
+        <div><dt>Needs Review</dt><dd class="warning-text">{review:,}</dd></div>
       </dl>"""
+
+
+def recovery_panel(entry):
+    if not entry:
+        return '<h2>Recovery pass</h2><p class="empty">Initialize or migrate a recovery snapshot.</p>'
+    status = {"complete": "Complete · monitoring late imports", "reconciling": "Waiting for downloads or imports",
+              "in_progress": "Search work remains"}[entry["status"]]
+    return f"""<h2>Recovery pass · {status}</h2>
+        <div class="pass-value"><strong>{entry["processed"]:,}</strong><span>of {entry["total"]:,} movies processed</span></div>
+        <dl class="pass-counts">
+          <div><dt>Remaining</dt><dd>{entry["remaining"]:,}</dd></div>
+          <div><dt>Verified imports</dt><dd class="positive">{entry["successful"]:,}</dd></div>
+          <div><dt>Outstanding downloads</dt><dd>{entry["outstanding"]:,}</dd></div>
+        </dl>"""
+
+
+def history_controls(passes, mode):
+    if not passes:
+        return ""
+    passes.sort(key=lambda entry: entry["mode"] != mode)
+    options = "".join(f'<option value="{entry["mode"]}:{entry["pass_id"]}">'
+                      f'{entry["mode"].title()} pass {entry["pass_id"]} · '
+                      f'{entry["status"].replace("_", " ")}</option>' for entry in passes)
+    return f"""<section class="surface outcomes">
+    <h2>Pass reports</h2>
+    <label for="history-pass">Pass</label> <select id="history-pass">{options}</select>
+    <p><a id="history-download" href="api/v1/diagnostics?download=1">Download diagnostics</a>
+    · <a id="history-summary" href="api/v1/passes">JSON summary</a></p>
+    <div id="history-outcomes" aria-live="polite"></div>
+    </section>"""
 
 
 STYLE = Path(__file__).with_name("progress.css").read_text(encoding="utf-8")
@@ -190,9 +223,11 @@ class Dashboard:
         self.page = None
         self.last_good_queue = None
         self.queue_url = None
+        self.config = None
 
     def publish(self, config, queue, status, latest=None, counts=None, attention=(), imports=(), next_movie=None,
                 post_processing=None, library_size=None, searches=()):
+        self.config = config
         counts = counts or {}
         if not isinstance(queue, QueueSnapshot):
             queue = None
@@ -205,9 +240,17 @@ class Dashboard:
         sab = config.sabnzbd_web_url or config.sabnzbd_url
         next_title = movie_link(next_movie, radarr) if next_movie else "None"
         movie_label = "Current movie" if status == "Searching Radarr" else "Next movie"
-        mode = "Dry run" if config.dry_run else "Upgrade worker"
-        pass_class = "surface pass pass-summary" if config.dry_run or latest is None else "surface pass"
+        preview = config.execution == "preview"
+        mode = f"{config.mode.title()} · {config.execution}"
+        pass_class = "surface pass pass-summary" if preview or latest is None else "surface pass"
         pass_time = f'Upgrade pass {latest["id"]} · Started {timestamp(latest["started_at"])}' if latest else mode
+        with reporting.open_report(config.state_dir, config.radarr_url) as db:
+            pass_rows = reporting.summaries(db)
+        recovery = next((row for row in pass_rows if row["mode"] == "recovery"), None)
+        if config.mode == "recovery":
+            pass_time = f'Recovery pass {recovery["pass_id"]}' if recovery else "Recovery snapshot required"
+        current_panel = (recovery_panel(recovery) if config.mode == "recovery"
+                         else pass_panel(latest, counts, preview))
         library = f'<p>Radarr library · <strong>{library_size:,}</strong> movies</p>' if library_size is not None else ""
         if queue:
             check_time = f'<time data-checked="{queue.checked_at}">{timestamp(queue.checked_at)}</time>'
@@ -239,13 +282,14 @@ class Dashboard:
     <div class="worker-time"><span>Last checked</span><strong>{check_time}</strong><span id="rescanarr-stale" hidden>Update overdue</span></div>
   </section>
   <div class="overview">
-    <section class="{pass_class}">{pass_panel(latest, counts, config.dry_run)}</section>
+    <section class="{pass_class}">{current_panel}</section>
     <section class="surface queue">
       {queue_panel(queue, self.last_good_queue, sab)}
       <section class="post-processing">{post_processing_panel(post_processing)}</section>
     </section>
   </div>
-  <section class="surface outcomes"><h2>Rescanarr needs attention</h2>{outcome_list((row for row in attention if row["state"] in REVIEW), radarr, "No failures or unresolved movies.")}</section>
+  {history_controls(pass_rows, config.mode)}
+  <section class="surface outcomes"><h2>Needs Review</h2>{outcome_list((row for row in attention if row["state"] in REVIEW), radarr, "No failures or unresolved movies.")}</section>
   <section class="surface outcomes"><h2>Rescanarr last 10 searches</h2>{search_list(searches, radarr)}</section>
   <section class="surface outcomes"><h2>Rescanarr downloads</h2>{outcome_list((row for row in attention if row["state"] in TRACKING), radarr, "No grabs awaiting confirmation or import.")}</section>
   <section class="surface outcomes imports"><h2>Rescanarr recent imports</h2>{outcome_list(imports, radarr, "No confirmed imports yet.")}</section>
@@ -256,18 +300,89 @@ const lastCheck = document.querySelector("time[data-checked]");
 if (lastCheck && Date.now() / 1000 - Number(lastCheck.dataset.checked) > {MAX_REPORT_AGE}) {{
   document.getElementById("rescanarr-stale").hidden = false;
 }}
+const selector = document.getElementById("history-pass");
+if (selector) {{
+  const labels = {{
+    download_failure: "Download failures", posting_failure: "NZB or indexer fetch failures",
+    no_eligible_release: "No eligible release",
+    no_search_results: "No search results", candidate_found: "Candidates found in search-only execution",
+    search_error: "Search errors", unresolved: "Unconfirmed submissions or imports",
+    incorrect_movie_import: "Incorrect import destination", excluded: "Excluded or removed",
+    exhausted_candidates: "Eligible postings exhausted", other_review: "Other recorded outcomes",
+    outstanding: "Outstanding downloads", verified_import: "Verified imports",
+    native_retry: "Radarr native retry"
+  }};
+  let loadNumber = 0;
+  async function showPass() {{
+    const requestNumber = ++loadNumber;
+    const [mode, pass] = selector.value.split(":");
+    const filters = new URLSearchParams({{mode, pass_id: pass}});
+    document.getElementById("history-download").href = "api/v1/diagnostics?download=1&" + filters;
+    document.getElementById("history-summary").href = "api/v1/passes?" + filters;
+    const target = document.getElementById("history-outcomes");
+    target.textContent = "Loading pass outcomes";
+    try {{
+      const response = await fetch("api/v1/diagnostics?" + filters);
+      if (!response.ok) throw Error(response.status);
+      const report = await response.json();
+      if (requestNumber !== loadNumber) return;
+      target.replaceChildren();
+      const movies = report.passes[0]?.movies || [];
+      for (const [category, label] of Object.entries(labels)) {{
+        const group = movies.filter(movie => movie.category === category);
+        if (!group.length) continue;
+        const section = document.createElement("details");
+        const heading = document.createElement("summary");
+        heading.textContent = label + " (" + group.length + ")";
+        section.append(heading);
+        const list = document.createElement("ul");
+        section.append(list);
+        for (const movie of group) {{
+          const item = document.createElement("li");
+          const link = document.createElement("a");
+          link.href = "api/v1/movies/" + movie.movie_id + "/attempts?" + filters;
+          link.textContent = movie.title + " · " + movie.attempts.length + " attempt(s)";
+          item.append(link);
+          if (movie.attempts.length) {{
+            const history = document.createElement("ul");
+            for (const attempt of movie.attempts) {{
+              const row = document.createElement("li");
+              row.textContent = [attempt.title, attempt.state.replaceAll("_", " "), attempt.download_id]
+                .filter(Boolean).join(" · ");
+              history.append(row);
+            }}
+            item.append(history);
+          }}
+          list.append(item);
+        }}
+        target.append(section);
+      }}
+      if (!target.children.length) target.textContent = "No recorded outcomes yet.";
+    }} catch (_) {{
+      if (requestNumber === loadNumber) target.textContent = "Could not load the pass report.";
+    }}
+  }}
+  selector.addEventListener("change", showPass);
+  showPass();
+}}
 </script>
 </body>
 </html>
 """
         self.page = html.encode("utf-8")
-        if not config.dry_run:
+        if not preview:
             target = config.report_dir / "progress.html"
-            temporary = target.with_suffix(".html.tmp")
-            temporary.write_bytes(self.page)
-            temporary.replace(target)
+            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".progress-", suffix=".tmp",
+                                             delete=False) as stream:
+                temporary = Path(stream.name)
+                try:
+                    stream.write(self.page)
+                    stream.close()
+                    temporary.replace(target)
+                finally:
+                    temporary.unlink(missing_ok=True)
 
-    def serve(self, directory, port, logger, host="0.0.0.0"):
+    def serve(self, port, logger, host="0.0.0.0", config=None):
         dashboard = self
 
         class ReportHandler(BaseHTTPRequestHandler):
@@ -278,19 +393,53 @@ if (lastCheck && Date.now() / 1000 - Number(lastCheck.dataset.checked) > {MAX_RE
                 self.send_page(send_body=False)
 
             def send_page(self, send_body=True):
-                if urlsplit(self.path).path not in ("/", "/progress.html"):
+                url = urlsplit(self.path)
+                if url.path.startswith("/api/"):
+                    self.send_report(url, send_body)
+                    return
+                if url.path not in ("/", "/progress.html"):
                     self.send_error(404)
                     return
-                payload = dashboard.page
-                if payload is None:
-                    try:
-                        payload = (directory / "progress.html").read_bytes()
-                    except OSError:
-                        payload = WAITING_PAGE
+                payload = dashboard.page or WAITING_PAGE
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                if send_body:
+                    self.wfile.write(payload)
+
+            def send_report(self, url, send_body):
+                active = dashboard.config or config
+                if active is None:
+                    self.send_error(404)
+                    return
+                secrets = (active.api_key, active.sabnzbd_api_key)
+                if active.sabnzbd_api_key_file and not active.sabnzbd_api_key:
+                    try:
+                        secrets += (active.sabnzbd_api_key_file.read_text(encoding="utf-8").strip(),)
+                    except (OSError, UnicodeError):
+                        pass
+                try:
+                    payload, attachment = reporting.request_report(
+                        url.path, url.query, active.state_dir, active.radarr_url, secrets
+                    )
+                except LookupError:
+                    self.send_error(404)
+                    return
+                except (ValueError, OverflowError):
+                    self.send_error(400, "Invalid report request")
+                    return
+                except reporting.sqlite3.Error:
+                    self.send_error(503, "Report unavailable")
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                if attachment:
+                    self.send_header("Content-Disposition", 'attachment; filename="rescanarr-diagnostics-v1.json"')
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
                 if send_body:
