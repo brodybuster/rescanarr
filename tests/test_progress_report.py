@@ -85,6 +85,14 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
         dashboard.publish(self.config, queue, "Waiting", post_processing=PostProcessingSnapshot(1800000060, 0))
         self.assertIn("Post-processing queue is empty", dashboard.page.decode())
 
+    def test_queue_filenames_are_rendered_in_full(self):
+        dashboard = Dashboard()
+        filename = "Long.Release." + "filename." * 22 + "End.mkv"
+        job = QueueJob(filename, "movies", "Queued", None, "")
+        dashboard.publish(self.config, QueueSnapshot(1800000000, "Busy", total=1, jobs=(job,)), "Waiting",
+                          post_processing=PostProcessingSnapshot(1800000001, 1, (job,)))
+        self.assertEqual(dashboard.page.decode().count(f'<strong class="job-title">{filename}</strong>'), 2)
+
     def test_web_server_serves_progress_and_does_not_serve_config_files(self):
         (self.path / "config.yaml").write_text("private-host-settings")
         dashboard = Dashboard()

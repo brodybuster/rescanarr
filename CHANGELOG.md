@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2 (2026-12-30)
+
+- Give SABnzbd download and post-processing filenames more room on the dashboard and wrap them on narrow screens.
+
 ## 0.3.1 (2026-12-30)
 
 - Show queued and active SABnzbd post-processing jobs alongside the download queue.

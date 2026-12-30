@@ -93,8 +93,8 @@ def queue_job(job):
                     f'aria-label="Job progress">{percent}%</progress><span>{percent}%{eta}</span></div>')
     if not progress:
         progress = f'<span class="queued">{caption}</span>'
-    return (f'<li><div><strong>{escape(job.title[:200])}</strong>'
-            f'<span>{escape(job.category[:50])}</span></div>'
+    return (f'<li><strong class="job-title">{escape(job.title)}</strong>'
+            f'<span class="job-category">{escape(job.category[:50])}</span>'
             f'{progress}</li>')
 
 

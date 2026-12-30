@@ -48,7 +48,9 @@
   #rescanarr-progress .worker p { font-size: 12px; margin-top: 2px; }
   #rescanarr-progress .worker a { color: inherit; font-weight: 650; text-decoration: underline; text-underline-offset: 2px; }
   #rescanarr-progress .worker-time { display: grid; text-align: right; align-self: center; font-size: 12px; white-space: nowrap; }
-  #rescanarr-progress .overview { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
+  #rescanarr-progress .overview { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px; }
+  #rescanarr-progress .overview .pass { flex: 1 1 16rem; }
+  #rescanarr-progress .overview .queue { flex: 2 1 max-content; max-width: 100%; }
   #rescanarr-progress .surface { min-width: 0; background: var(--rp-surface); border: 1px solid var(--rp-line); border-radius: 11px; padding: 15px 17px; }
   #rescanarr-progress h2 { font-size: 16px; font-weight: 710; letter-spacing: -.025em; }
   #rescanarr-progress .section-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; }
@@ -74,11 +76,11 @@
   #rescanarr-progress :is(.job-list,.outcome-list) { list-style: none; padding: 0; }
   #rescanarr-progress .job-list { margin-top: 6px; }
   #rescanarr-progress :is(.job-list li,.outcome-list li) { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; border-top: 1px solid var(--rp-line); }
-  #rescanarr-progress .job-list li { padding: 5px 0; }
-  #rescanarr-progress .job-list li > div:first-child { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 7px; }
-  #rescanarr-progress .job-list strong { font-size: 12px; font-weight: 650; }
-  #rescanarr-progress .job-list li > div:first-child span { font-size: 11px; color: var(--rp-dim); }
-  #rescanarr-progress .job-progress { display: flex; align-items: center; justify-content: flex-end; gap: 5px; font-size: 11px; color: var(--rp-green); }
+  #rescanarr-progress .job-list li { gap: 3px 10px; padding: 5px 0; }
+  #rescanarr-progress .job-title { flex: 1 1 max-content; min-width: 0; font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
+  #rescanarr-progress .job-category { font-size: 11px; color: var(--rp-dim); overflow-wrap: anywhere; }
+  #rescanarr-progress .job-list .queued { margin-left: auto; text-align: right; overflow-wrap: anywhere; }
+  #rescanarr-progress .job-progress { display: flex; align-items: center; justify-content: flex-end; gap: 5px; margin-left: auto; font-size: 11px; color: var(--rp-green); }
   #rescanarr-progress .job-progress progress { flex: none; width: 35px; height: 4px; }
   #rescanarr-progress .queue-note { margin-top: 4px; }
   #rescanarr-progress .positive { color: var(--rp-green); }
@@ -96,7 +98,8 @@
   #rescanarr-progress .outcome-tag.failure-text { background: var(--rp-red-fill); }
   #rescanarr-progress .outcome-tag.positive { background: var(--rp-green-fill); }
   @media (max-width: 580px) {
-    #rescanarr-progress .overview { grid-template-columns: minmax(0,1fr); }
+    #rescanarr-progress .overview :is(.pass,.queue) { flex-basis: 100%; }
+    #rescanarr-progress .job-progress { flex-wrap: wrap; }
     #rescanarr-progress .topbar { padding-left: 15px; }
     #rescanarr-progress .worker { padding-inline: 10px; gap: 8px; }
     #rescanarr-progress .outcome-list li { align-items: flex-start; }
@@ -105,14 +108,14 @@
     #rescanarr-progress nav a { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; }
   }
 body { margin: 0; background: light-dark(#edf0eb,#141915); color-scheme: light dark; }
-#rescanarr-progress { max-width: 1050px; margin: 16px auto; }
+#rescanarr-progress { width: max-content; min-width: min(100%,1050px); max-width: 100%; margin: 16px auto; }
 #rescanarr-progress .empty { margin: 9px 0; color: var(--rp-dim); }
 #rescanarr-progress .post-processing { margin-top: 12px; padding-top: 9px; border-top: 1px solid var(--rp-line); }
 #rescanarr-progress .post-processing h3 { margin: 0; font-size: 14px; font-weight: 700; }
 #rescanarr-progress .queue-summary .pause { color: var(--rp-amber); }
 #rescanarr-progress .pause .dot { background: var(--rp-amber); }
 #rescanarr-progress .worker-time [hidden] { display: none; }
-#rescanarr-progress .job-list strong, #rescanarr-progress .outcome-list strong { overflow-wrap: anywhere; }
+#rescanarr-progress .outcome-list strong { overflow-wrap: anywhere; }
 @media (max-width: 580px) {
   #rescanarr-progress { margin: 0; border-radius: 0; }
 }
