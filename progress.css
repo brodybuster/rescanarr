@@ -64,8 +64,9 @@
   #rescanarr-progress .pass-value strong { font-size: clamp(29px,5vw,38px); font-weight: 710; line-height: 1.05; letter-spacing: -.055em; }
   #rescanarr-progress .pass-value span { color: var(--rp-dim); font-size: 13px; }
   #rescanarr-progress .pass-percentage { font-size: 15px; }
-  #rescanarr-progress .pass-progress :is(progress,.pass-snapshot) { grid-column: 1 / -1; }
-  #rescanarr-progress .pass-snapshot { color: var(--rp-dim); font-size: 12px; }
+  #rescanarr-progress .pass-progress :is(progress,.pass-snapshot,.pass-eta) { grid-column: 1 / -1; }
+  #rescanarr-progress :is(.pass-snapshot,.pass-eta) { color: var(--rp-dim); font-size: 12px; }
+  #rescanarr-progress .pass-eta strong { color: var(--rp-ink); }
   #rescanarr-progress progress { appearance: none; flex: 1; min-width: 0; width: 100%; border: 0; height: 7px; border-radius: 8px; background: var(--rp-track); color: var(--rp-green); overflow: hidden; }
   #rescanarr-progress progress::-webkit-progress-bar { background: var(--rp-track); border-radius: 8px; }
   #rescanarr-progress progress::-webkit-progress-value { background: var(--rp-green); border-radius: 8px; }

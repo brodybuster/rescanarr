@@ -133,6 +133,23 @@ def dashboard_imports(db, mode):
     """).fetchall()
 
 
+def recovery_import_durations(db, pass_id):
+    """Use the 30 most recent timed, verified recovery imports, one per movie."""
+    return [row[0] for row in db.execute("""
+        WITH verified AS (
+            SELECT a.updated_at AS confirmed_at,a.updated_at-a.requested_at AS seconds,
+                   row_number() OVER (PARTITION BY a.movie_id ORDER BY a.updated_at DESC,a.id DESC) AS rank
+            FROM download_attempts a
+            JOIN recovery_movies m ON m.pass_id=a.pass_id AND m.id=a.movie_id
+            WHERE a.mode='recovery' AND a.pass_id=? AND a.state='download_succeeded'
+              AND m.outcome='download_succeeded' AND a.requested_at>0 AND a.updated_at>a.requested_at
+              AND (a.imported_movie_id=m.id OR (a.imported_movie_id IS NULL AND a.detail IN
+                   ('Matching Radarr import event','Radarr confirmed the import for this movie')))
+        )
+        SELECT seconds FROM verified WHERE rank=1 ORDER BY confirmed_at DESC LIMIT 30
+    """, (pass_id,))]
+
+
 def needs_review(mode, state, group):
     if mode == "upgrade":
         return state in UPGRADE_REVIEW_STATES

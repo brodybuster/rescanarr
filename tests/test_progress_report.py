@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -284,6 +285,71 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                     self.assertNotIn("Saved Recovery Check", searches)
                     self.assertIn("Upgrade imported", imports)
                     self.assertNotIn("Migrated confirmed", imports)
+
+    def test_recovery_eta_waits_for_ten_distinct_verified_imports_from_the_current_pass(self):
+        self.config.state_dir.mkdir()
+        config = replace(self.config, mode="recovery", execution="active")
+        dashboard = Dashboard()
+        attempts = """
+            INSERT INTO download_attempts
+                (mode,pass_id,id,movie_id,posting,title,indexer,requested_at,previous_event_id,state,detail,
+                 updated_at,imported_movie_id)
+            VALUES (?,?,?, ?,?,'Release','Fixture',?,0,?,?,?,?)
+        """
+        with closing(ScanState(self.config.state_dir, self.config.radarr_url, logging.getLogger("test"))) as scan:
+            with scan.db:
+                scan.db.executescript("""
+                    INSERT INTO passes VALUES (1,1800000000);
+                    INSERT INTO recovery_passes (id,snapshotted_at,excluded_no_file)
+                        VALUES (1,'2026-12-29T21:30:00Z',0),(2,'2026-12-30T21:30:00Z',0);
+                    UPDATE recovery_passes SET completed_at=1800000000 WHERE id=1;
+                    INSERT INTO recovery_movies (pass_id,id,title,year,state,outcome)
+                        VALUES (1,1,'Older Import',2025,'searched','download_succeeded'),
+                               (2,11,'Pending',2025,'pending',NULL),
+                               (2,12,'Queued',2025,'searched','Grab recorded before submission'),
+                               (2,13,'Manual Import',2025,'searched','radarr_download_succeeded');
+                """)
+                scan.db.executemany("""
+                    INSERT INTO recovery_movies (pass_id,id,title,year,state,outcome)
+                        VALUES (2,?,'Fixture',2025,'searched','download_succeeded')
+                """, [(i,) for i in (*range(1, 11), 14, 15, 16)])
+                scan.db.executemany(attempts, [
+                    ("recovery", 2, i, i, str(i), 1800000000, "download_succeeded",
+                     "Matching Radarr import event", 1800000600, None)
+                    for i in range(1, 10)
+                ])
+                scan.db.executemany(attempts, [
+                    ("recovery", 2, 20, 1, "duplicate", 1800000000, "download_succeeded", "", 1800000200, 1),
+                    ("recovery", 2, 21, 12, "queued", 1800000000, "queued", "", 1800000600, None),
+                    ("recovery", 2, 22, 13, "manual", 1800000000, "download_succeeded", "", 1800000600, 13),
+                    ("recovery", 2, 23, 14, "unverified", 1800000000, "download_succeeded",
+                     "SABnzbd completion reported by Radarr", 1800000600, None),
+                    ("recovery", 2, 24, 15, "bad-time", 1800000600, "download_succeeded", "", 1800000000, 15),
+                    ("recovery", 2, 25, 16, "wrong-movie", 1800000000, "download_succeeded", "", 1800000600, 17),
+                    ("recovery", 1, 1, 1, "old-pass", 1800000000, "download_succeeded", "", 1800000600, 1),
+                    ("upgrade", 2, 1, 10, "upgrade", 1800000000, "download_succeeded", "", 1800000600, 10),
+                ])
+            dashboard.publish(config, None, "Waiting")
+            self.assertIn("Calculating… (9 of 10 Timed Imports)", dashboard.page.decode())
+
+            with scan.db:
+                scan.db.execute(attempts, ("recovery", 2, 10, 10, "tenth", 1800000000,
+                                           "download_succeeded", "", 1800018000, 10))
+            with patch("progress_report.time.time", return_value=1800020040):
+                dashboard.publish(config, None, "Waiting")
+            expected = datetime.fromtimestamp(1800021240).astimezone().isoformat()
+            self.assertIn(f'Estimated Completion <strong><time datetime="{expected}">', dashboard.page.decode())
+            self.assertNotIn("Calculating…", dashboard.page.decode())
+
+            for inactive in (replace(config, execution="preview"), replace(config, execution="search-only"),
+                             replace(config, mode="upgrade")):
+                with self.subTest(mode=inactive.mode, execution=inactive.execution):
+                    dashboard.publish(inactive, None, "Waiting")
+                    self.assertNotIn("Estimated Completion", dashboard.page.decode())
+            with scan.db:
+                scan.db.execute("UPDATE recovery_passes SET completed_at=1800020040 WHERE id=2")
+            dashboard.publish(config, None, "Waiting")
+            self.assertNotIn("Estimated Completion", dashboard.page.decode())
 
     def test_post_processing_status_and_jobs_have_their_own_panel(self):
         dashboard = Dashboard()

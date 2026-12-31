@@ -2,11 +2,14 @@
 
 import re
 import tempfile
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from html import escape
+from math import ceil
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from statistics import median
 from threading import Thread
 from urllib.parse import quote, urlsplit
 
@@ -224,7 +227,21 @@ def snapshot_start(entry):
             f'<time datetime="{local.isoformat()}">{local:%b %d, %Y}</time>')
 
 
-def pass_card(entry, outside_snapshot=None, *, historical=False):
+def recovery_eta(work, durations):
+    minimum_samples = 10
+    if len(durations) < minimum_samples:
+        estimate = f"Calculating… ({len(durations)} of {minimum_samples} Timed Imports)"
+    else:
+        minutes = ceil(work * median(durations) / 60)
+        finish = datetime.fromtimestamp((int(time.time() // 60) + minutes) * 60).astimezone()
+        estimate = (f'<time datetime="{finish.isoformat()}">'
+                    f'{finish:%b %d, %Y at %I:%M %p %Z}</time>')
+    return (f'<p class="pass-eta" title="Based on recent verified imports at the current pace. '
+            f'Pauses, retries, and queue load can change the finish time.">'
+            f'Estimated Completion <strong>{estimate}</strong></p>')
+
+
+def pass_card(entry, outside_snapshot=None, *, historical=False, eta=""):
     mode = entry["mode"]
     pass_key = f'{mode}:{entry["pass_id"]}'
     excluded = entry["states"].get("skipped", 0) if mode == "upgrade" else 0
@@ -272,6 +289,7 @@ def pass_card(entry, outside_snapshot=None, *, historical=False):
         <strong class="pass-percentage">{percent:.1f}%</strong>
         <progress aria-label="{scope.capitalize()} processed" max="{max(total, 1)}" value="{processed}"></progress>
         {snapshot_note}
+        {eta}
       </div>
       <dl class="pass-counts">{"".join(counts)}</dl>
       {note}
@@ -355,13 +373,19 @@ class Dashboard:
         movie_label = "Current Movie" if status == "Searching Radarr" else "Next Movie"
         preview = config.execution == "preview"
         mode = f"{config.mode.title()} · {title_case(config.execution)}"
+        eta = ""
         with reporting.open_report(config.state_dir, config.radarr_url) as db:
             pass_rows = reporting.summaries(db)
             activity = activity_panels(db, config.mode, radarr, report_secrets(config))
-        current = next((entry for entry in pass_rows if entry["mode"] == config.mode), None)
+            current = next((entry for entry in pass_rows if entry["mode"] == config.mode), None)
+            if (current and config.mode == "recovery" and config.execution == "active"
+                    and current["status"] != "complete"):
+                work = current["remaining"] + current["outstanding"]
+                if work:
+                    eta = recovery_eta(work, reporting.recovery_import_durations(db, current["pass_id"]))
         outside_snapshot = (library["outside_snapshot"] if library and current and config.mode == "recovery"
                             and library["recovery_pass_id"] == current["pass_id"] else None)
-        current_panel = pass_card(current, outside_snapshot) if current else empty_pass(config.mode, preview)
+        current_panel = pass_card(current, outside_snapshot, eta=eta) if current else empty_pass(config.mode, preview)
         snapshot_status = f'<p class="snapshot-start">{snapshot_start(current)}</p>' if current else ""
         library_status = library_header(library)
         if queue:

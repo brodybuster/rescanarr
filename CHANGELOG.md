@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.11 (2026-12-31)
+
+- Show an estimated recovery completion time after 10 timed, verified imports in the current pass.
+
 ## 1.0.10 (2026-12-31)
 
 - Show mode, execution level, and snapshot start under Library Progress before the current Radarr counts.
