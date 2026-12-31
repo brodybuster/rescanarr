@@ -279,7 +279,14 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
         self.assertIn("Post-processing", html)
         self.assertIn("Current &lt;movie&gt;", html)
         self.assertIn("Extracting", html)
-        self.assertIn("Showing 1 of 4 jobs", html)
+        self.assertIn('<div class="queue-note">Showing 1 of 4 jobs</div>', html)
+        self.assertIn("Last checked", html)
+        self.assertNotIn("Checked", html.split('class="post-processing"', 1)[1].split("</section>", 1)[0])
+
+        dashboard.publish(self.config, queue, "Waiting", post_processing=PostProcessingSnapshot(1800000060, None))
+        html = dashboard.page.decode()
+        self.assertIn("Post-processing queue unavailable.", html)
+        self.assertNotIn("Checked", html.split('class="post-processing"', 1)[1].split("</section>", 1)[0])
 
         dashboard.publish(self.config, queue, "Waiting", post_processing=PostProcessingSnapshot(1800000060, 0))
         self.assertIn('<span class="section-count">0 jobs</span>', dashboard.page.decode())

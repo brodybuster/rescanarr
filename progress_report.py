@@ -186,9 +186,8 @@ def post_processing_panel(snapshot):
     heading = '<h3>Post-processing</h3>'
     if not isinstance(snapshot, PostProcessingSnapshot):
         return heading + '<p class="empty">Waiting for the first check.</p>'
-    checked = timestamp(snapshot.checked_at)
     if snapshot.total is None:
-        return heading + f'<p class="empty">Post-processing queue unavailable.</p><div class="queue-note">Checked {checked}</div>'
+        return heading + '<p class="empty">Post-processing queue unavailable.</p>'
     total = snapshot.total
     count = f'{total:,} job{"s" if total != 1 else ""}'
     header = f'<div class="section-heading">{heading}<span class="section-count">{count}</span></div>'
@@ -196,8 +195,9 @@ def post_processing_panel(snapshot):
         jobs = '<ul class="job-list">' + ''.join(queue_job(job) for job in snapshot.jobs) + '</ul>'
     else:
         jobs = '<p class="empty">Job details unavailable.</p>' if total else ''
-    sample = f'Showing {len(snapshot.jobs)} of {total} jobs · ' if len(snapshot.jobs) and len(snapshot.jobs) < total else ''
-    return f'{header}{jobs}<div class="queue-note">{sample}Checked {checked}</div>'
+    sample = (f'<div class="queue-note">Showing {len(snapshot.jobs)} of {total} jobs</div>'
+              if 0 < len(snapshot.jobs) < total else "")
+    return f'{header}{jobs}{sample}'
 
 
 def pass_card(entry, outside_snapshot=None):

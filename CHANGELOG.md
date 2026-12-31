@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.9 (2026-12-31)
+
+- Show the SABnzbd check time once in the status banner.
+
 ## 1.0.8 (2026-12-31)
 
 - Show the removal count in Pass reports and omit it from the progress card.
