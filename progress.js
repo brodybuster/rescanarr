@@ -72,30 +72,30 @@
   }
 
   const reportGroups = {
-    download_failure: ["Download failures", "A download or post-processing attempt failed."],
-    posting_failure: ["NZB or indexer fetch failures", "The NZB could not be retrieved from the indexer."],
-    no_eligible_release: ["No eligible release", "No release met the recovery rules for this movie.",
+    download_failure: ["Download Failures", "A download or post-processing attempt failed."],
+    posting_failure: ["NZB or Indexer Fetch Failures", "The NZB could not be retrieved from the indexer."],
+    no_eligible_release: ["No Eligible Release", "No release met the recovery rules for this movie.",
                           "No release qualified as an upgrade for this movie."],
-    no_search_results: ["No search results", "Radarr returned no releases for the movie."],
-    candidate_found: ["Candidates found in search-only execution", "A release matched during a search-only run."],
-    search_error: ["Search errors", "Rescanarr could not complete the search."],
-    unresolved: ["Unconfirmed submissions or imports", "The final download or import result could not be confirmed."],
-    incorrect_movie_import: ["Incorrect import destination", "Radarr imported a download into a different movie."],
+    no_search_results: ["No Search Results", "Radarr returned no releases for the movie."],
+    candidate_found: ["Candidates Found in Search-Only Execution", "A release matched during a search-only run."],
+    search_error: ["Search Errors", "Rescanarr could not complete the search."],
+    unresolved: ["Unconfirmed Submissions or Imports", "The final download or import result could not be confirmed."],
+    incorrect_movie_import: ["Incorrect Import Destination", "Radarr imported a download into a different movie."],
     removed: ["Removed from Radarr", "Movies removed from Radarr since this snapshot.",
               "Kept in this pass’s history. No further searches."],
     excluded: ["Excluded", "Movies skipped under the rules for this pass."],
-    exhausted_candidates: ["Eligible postings exhausted", "No further eligible posting was available to try."],
-    other_review: ["Other recorded outcomes", "Open a movie’s history to see its recorded outcome."],
-    outstanding: ["Outstanding downloads", "Submitted work still awaiting a download or import result."],
-    verified_import: ["Verified imports", "Radarr confirmed the import for the intended movie."],
-    native_retry: ["Radarr native retry", "Rescanarr is waiting for Radarr’s own retry to finish."]
+    exhausted_candidates: ["Eligible Postings Exhausted", "No further eligible posting was available to try."],
+    other_review: ["Other Recorded Outcomes", "Open a movie’s history to see its recorded outcome."],
+    outstanding: ["Outstanding Downloads", "Submitted work still awaiting a download or import result."],
+    verified_import: ["Verified Imports", "Radarr confirmed the import for the intended movie."],
+    native_retry: ["Radarr Native Retry", "Rescanarr is waiting for Radarr’s own retry to finish."]
   };
 
   function outcomeGroup(movies, filters, review) {
     const section = document.createElement("section");
     section.dataset.key = review ? "needs-review" : "other-outcomes";
     const title = document.createElement("h3");
-    title.textContent = review ? "Needs Review" : "Other outcomes";
+    title.textContent = review ? "Needs Review" : "Other Outcomes";
     section.append(title);
     const mode = filters.get("mode");
     for (const [category, [label, description, upgradeDescription = description]] of Object.entries(reportGroups)) {
@@ -130,7 +130,7 @@
           for (const attempt of movie.attempts) {
             const row = document.createElement("li");
             row.dataset.key = String(attempt.id);
-            row.textContent = [attempt.title, attempt.state.replaceAll("_", " ")]
+            row.textContent = [attempt.title, attempt.state.split("_").map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(" ")]
               .filter(Boolean).join(" · ");
             attempts.append(row);
           }
@@ -197,7 +197,7 @@
       const button = panel.querySelector(".show-activity");
       if (button) {
         button.setAttribute("aria-expanded", String(expanded));
-        button.textContent = expanded ? "Show fewer" : "Show more";
+        button.textContent = expanded ? "Show Fewer" : "Show More";
       }
     }
   }
@@ -225,7 +225,7 @@
     const request = ++requestNumber;
     if (changing || !target.childElementCount && !target.textContent) {
       loadedReport = null;
-      target.textContent = "Loading pass outcomes";
+      target.textContent = "Loading Pass Outcomes";
     }
     try {
       const response = await fetch("api/v1/dashboard/outcomes?" + filters, {cache: "no-store"});

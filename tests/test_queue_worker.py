@@ -141,7 +141,7 @@ class WorkerTests(unittest.TestCase):
         self.tick()
         self.client.grab.assert_not_called()
         self.assertEqual([row["state"] for row in self.rows()], ["deferred", "pending"])
-        self.assertIn("SABnzbd download queue has jobs", (self.path / "progress.html").read_text())
+        self.assertIn("SABnzbd Download Queue Has Jobs", (self.path / "progress.html").read_text())
         self.movies[1]["lastSearchTime"] = datetime.now(timezone.utc).isoformat()
         self.sab.wait_reason.side_effect = ["SABnzbd downloads are paused"]
         self.tick(60)
@@ -200,7 +200,7 @@ class WorkerTests(unittest.TestCase):
         self.tick(1)
         self.assertEqual([(r["movie_id"], r["state"], r["pass_id"], r["position"]) for r in self.rows()],
                          [(1, "no_upgrade", 1, 0), (2, "deferred", 1, 1), (3, "pending", 1, 2)])
-        self.assertIn("Radarr library · <strong>4</strong> movies", (self.path / "progress.html").read_text())
+        self.assertIn("Radarr Library · <strong>4</strong> movies", (self.path / "progress.html").read_text())
         self.client.grab.assert_not_called()
 
         self.tick(3600)
@@ -214,11 +214,11 @@ class WorkerTests(unittest.TestCase):
         self.sab.wait_reason.return_value = "Busy"
         self.tick()
         self.assertEqual(self.rows(), [])
-        self.assertIn("Radarr library · <strong>2</strong> movies", (self.path / "progress.html").read_text())
+        self.assertIn("Radarr Library · <strong>2</strong> movies", (self.path / "progress.html").read_text())
         self.movies[3] = movie(3)
         self.tick(3600)
         self.assertEqual(self.rows(), [])
-        self.assertIn("Radarr library · <strong>3</strong> movies", (self.path / "progress.html").read_text())
+        self.assertIn("Radarr Library · <strong>3</strong> movies", (self.path / "progress.html").read_text())
         self.sab.wait_reason.return_value = None
         self.client.releases.return_value = []
         self.tick(60)
@@ -228,13 +228,13 @@ class WorkerTests(unittest.TestCase):
         self.sab.wait_reason.return_value = "Busy"
         self.movies[1]["hasFile"] = True
         self.tick(execution="preview")
-        self.assertIn("Radarr library · <strong>2</strong> movies · <strong>1</strong> with files",
+        self.assertIn("Radarr Library · <strong>2</strong> movies · <strong>1</strong> with files",
                       app.DASHBOARD.page.decode())
         self.movies[3] = movie(3, tags=[5], hasFile=True)
         self.tick(3599, execution="preview")
         self.client.movies.assert_called_once()
         self.tick(1, execution="preview")
-        self.assertIn("Radarr library · <strong>3</strong> movies · <strong>2</strong> with files",
+        self.assertIn("Radarr Library · <strong>3</strong> movies · <strong>2</strong> with files",
                       app.DASHBOARD.page.decode())
         self.client.releases.assert_not_called()
         self.assertEqual(list(self.path.iterdir()), [])
@@ -245,7 +245,7 @@ class WorkerTests(unittest.TestCase):
         self.client.movies.side_effect = requests.Timeout()
         self.tick(3600)
         self.assertEqual([row["state"] for row in self.rows()], ["no_upgrade", "no_upgrade"])
-        self.assertIn("Radarr library · <strong>2</strong> movies", (self.path / "progress.html").read_text())
+        self.assertIn("Radarr Library · <strong>2</strong> movies", (self.path / "progress.html").read_text())
 
     def test_preview_never_searches_or_writes_progress(self):
         self.tick(execution="preview")
@@ -257,7 +257,7 @@ class WorkerTests(unittest.TestCase):
         before = (self.config.state_dir / "rescanarr.sqlite3").read_bytes()
         self.tick(60, execution="preview")
         self.assertEqual((self.config.state_dir / "rescanarr.sqlite3").read_bytes(), before)
-        self.assertIn("No suitable upgrade", app.DASHBOARD.page.decode())
+        self.assertIn("No Suitable Upgrade", app.DASHBOARD.page.decode())
         self.client.releases.assert_called_once_with(1)
 
     def test_recent_searches_keep_ten_distinct_movies_and_update_retry(self):
@@ -302,7 +302,7 @@ class WorkerTests(unittest.TestCase):
         self.client.grab.assert_called_once()
         report = (self.path / "progress.html").read_text()
         self.assertIn("&lt;Movie One&gt;", report)
-        self.assertIn("Import confirmed", report)
+        self.assertIn("Import Confirmed", report)
 
     def test_other_movie_import_is_a_failure_even_after_an_ambiguous_response(self):
         self.tick()

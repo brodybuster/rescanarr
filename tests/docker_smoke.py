@@ -137,7 +137,7 @@ def smoke():
         start("preview")
         resources.append(("rm", "-f", worker))
         preview = wait_until(lambda: lookup("http://127.0.0.1:9898/"),
-                             lambda page: "Would search the next movie" in page)
+                             lambda page: "Would Search the Next Movie" in page)
         assert "setInterval(refresh, 60000)" in preview
         assert json.loads(lookup(f"http://{mock}:8123/calls")) == {"searches": 0, "posts": 0}
         docker("exec", worker, "sh", "-c", "test ! -e /config/database/rescanarr.sqlite3")
@@ -163,10 +163,10 @@ def smoke():
         ]
         docker("exec", worker, "sh", "-c", "test ! -e /config/outcomes")
         docker("restart", worker)
-        page = wait_until(lambda: lookup("http://127.0.0.1:9898/"), lambda page: "Recovery pass complete" in page)
-        assert all(label in page for label in ("Full history", "Failed history", "Summary"))
-        assert "Radarr library · <strong>1</strong> movies · <strong>1</strong> with files" in page
-        assert "Total as of" in page and "0 with files outside this snapshot" in page
+        page = wait_until(lambda: lookup("http://127.0.0.1:9898/"), lambda page: "Recovery Pass Complete" in page)
+        assert all(label in page for label in ("Full History", "Failed History", "Summary"))
+        assert "Radarr Library · <strong>1</strong> movies · <strong>1</strong> with files" in page
+        assert "Recovery Snapshot Started on" in page and "0 Movies Added Since Snapshot" in page
         assert "Filter by title" not in page
         compact = json.loads(lookup("http://127.0.0.1:9898/api/v1/dashboard/outcomes?mode=recovery&pass_id=1"))
         assert [(item["movie_id"], item["category"]) for item in compact["movies"]] == [(1, "verified_import")]

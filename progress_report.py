@@ -1,5 +1,6 @@
-"""Render and serve the read-only Rescanarr progress dashboard."""
+"""Render and serve the read-only Rescanarr Progress dashboard."""
 
+import re
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime
@@ -13,15 +14,15 @@ import reporting
 
 
 TRACKING_LABELS = {
-    "submitting": "Waiting for grab receipt",
-    "awaiting_confirmation": "Waiting for grab receipt",
-    "fetch_failed_pending": "Checking grab receipt",
-    "queued": "Queued for download",
-    "failure_pending": "Checking download result",
-    "awaiting_import": "Awaiting import",
-    "submission_unknown": "Submission unconfirmed",
-    "import_unconfirmed": "Import unconfirmed",
-    "needs_review": "Needs review",
+    "submitting": "Waiting for Grab Receipt",
+    "awaiting_confirmation": "Waiting for Grab Receipt",
+    "fetch_failed_pending": "Checking Grab Receipt",
+    "queued": "Queued for Download",
+    "failure_pending": "Checking Download Result",
+    "awaiting_import": "Awaiting Import",
+    "submission_unknown": "Submission Unconfirmed",
+    "import_unconfirmed": "Import Unconfirmed",
+    "needs_review": "Needs Review",
 }
 
 
@@ -55,6 +56,20 @@ def timestamp(value):
     return datetime.fromtimestamp(value).astimezone().strftime("%b %d, %I:%M %p %Z")
 
 
+def title_case(label):
+    words = re.split(r"([\s-]+)", label)
+    small_words = {"a", "an", "and", "at", "for", "from", "in", "of", "on", "or", "the", "to", "with"}
+    acronyms = {"api": "API", "http": "HTTP", "nzb": "NZB", "sabnzbd": "SABnzbd"}
+    for index in range(0, len(words), 2):
+        word = words[index]
+        lower = word.lower()
+        if index and lower in small_words:
+            words[index] = lower
+        else:
+            words[index] = acronyms.get(lower, word[:1].upper() + word[1:])
+    return "".join(words)
+
+
 def link(url, label):
     return f'<a href="{escape(url, quote=True)}" target="_blank" rel="noopener noreferrer">{escape(label)} <span aria-hidden="true">↗</span></a>'
 
@@ -84,7 +99,7 @@ def activity_panel(key, rows, radarr_url, empty_message):
     body = ('<ul class="outcome-list">' + "".join(items) + '</ul>' if items else
             f'<p class="empty">{escape(empty_message)}</p>')
     if len(items) > 5:
-        body += '<button type="button" class="show-activity" aria-expanded="false">Show more</button>'
+        body += '<button type="button" class="show-activity" aria-expanded="false">Show More</button>'
     hidden = ' hidden' if key != "searches" else ''
     return f'<div id="activity-{key}" data-live="activity-{key}" data-activity-panel="{key}"{hidden}>{body}</div>'
 
@@ -95,21 +110,21 @@ def activity_panels(db, mode, radarr_url, secrets):
     imports = reporting.sanitize([dict(row) for row in reporting.dashboard_imports(db, mode)], secrets) if db else []
     for row in searches:
         result = (row["result"] or "Result unavailable").replace("_", " ")
-        row["label"] = result.capitalize()
+        row["label"] = title_case(result)
         row["tone"] = ("warning-text" if result.casefold() in ("candidate selected", "suitable release found")
                        else "neutral")
         if row.get("historical"):
-            row["detail"] = "Saved recovery check"
+            row["detail"] = "Saved Recovery Check"
     for row in downloads:
         removed = row["removed_at"] is not None
-        row["detail"] = f'{row["mode"].title()} pass {row["pass_id"]}'
+        row["detail"] = f'{row["mode"].title()} Pass {row["pass_id"]}'
         if removed:
             row["detail"] += " · Removed from Radarr"
-        row["label"] = ("Download result unresolved" if removed and row["state"] == "needs_review"
+        row["label"] = ("Download Result Unresolved" if removed and row["state"] == "needs_review"
                         else TRACKING_LABELS[row["state"]])
         row["tone"] = "warning-text"
     for row in imports:
-        row.update(label="Later Radarr import" if row.get("later_import") else "Import confirmed", tone="positive")
+        row.update(label="Later Radarr Import" if row.get("later_import") else "Import Confirmed", tone="positive")
     for row in (*searches, *downloads, *imports):
         if pass_id := row.get("pass_id"):
             row["report_url"] = (f'api/v1/movies/{row["movie_id"]}/attempts'
@@ -125,7 +140,7 @@ def activity_panels(db, mode, radarr_url, secrets):
         activity_panel("imports", imports, radarr_url, f"No verified {mode} imports recorded yet."),
     ))
     return (f'<section class="surface activity" id="activity"><div class="section-heading"><h2>Activity</h2>'
-            f'<div class="activity-tabs" role="group" aria-label="Activity view">{tabs}</div></div>{panels}</section>')
+            f'<div class="activity-tabs" role="group" aria-label="Activity View">{tabs}</div></div>{panels}</section>')
 
 
 def report_secrets(config):
@@ -139,7 +154,7 @@ def report_secrets(config):
 
 
 def queue_job(job):
-    caption = escape(job.status[:50])
+    caption = escape(title_case(job.status[:50]))
     progress = ""
     try:
         percent = max(0, min(100, int(float(job.percent))))
@@ -148,7 +163,7 @@ def queue_job(job):
     if job.status.casefold() == "downloading" and percent is not None:
         eta = f" · {escape(job.eta[:30])}" if job.eta else ""
         progress = (f'<div class="job-progress"><progress max="100" value="{percent}" '
-                    f'aria-label="Job progress">{percent}%</progress><span>{percent}%{eta}</span></div>')
+                    f'aria-label="Job Progress">{percent}%</progress><span>{percent}%{eta}</span></div>')
     if not progress:
         progress = f'<span class="queued">{caption}</span>'
     category = job.category.strip()
@@ -159,13 +174,13 @@ def queue_job(job):
 
 
 def queue_panel(queue, last_good, sab_url):
-    header = (f'<div class="section-heading"><h2>SABnzbd queue</h2>'
+    header = (f'<div class="section-heading"><h2>SABnzbd Queue</h2>'
               f'{link(sab_url, "Open SABnzbd")}</div>')
     if queue is None:
         return header + '<p class="empty">Waiting for the first queue check.</p>'
     if queue.total is None:
-        last_seen = f'Last successful check {timestamp(last_good)}' if last_good is not None else "No successful check yet"
-        return (header + '<p class="empty"><strong>Queue unavailable</strong><br>'
+        last_seen = f'Last Successful Check {timestamp(last_good)}' if last_good is not None else "No successful check yet"
+        return (header + '<p class="empty"><strong>Queue Unavailable</strong><br>'
                 f'{escape(queue.reason or "")}</p><div class="queue-note">{last_seen}</div>')
     state = "Paused" if queue.paused else "Active" if queue.total else "Idle"
     eta = (f'<span class="queue-eta">ETA {escape(queue.eta[:40])}</span>'
@@ -183,7 +198,7 @@ def queue_panel(queue, last_good, sab_url):
 
 
 def post_processing_panel(snapshot):
-    heading = '<h3>Post-processing</h3>'
+    heading = '<h3>Post-Processing</h3>'
     if not isinstance(snapshot, PostProcessingSnapshot):
         return heading + '<p class="empty">Waiting for the first check.</p>'
     if snapshot.total is None:
@@ -200,7 +215,16 @@ def post_processing_panel(snapshot):
     return f'{header}{jobs}{sample}'
 
 
-def pass_card(entry, outside_snapshot=None):
+def snapshot_start(entry):
+    mode = entry["mode"]
+    started = (datetime.fromisoformat(entry["snapshotted_at"]) if mode == "recovery"
+               else datetime.fromtimestamp(entry["started_at"]))
+    local = started.astimezone()
+    return (f'{mode.title()} Snapshot Started on '
+            f'<time datetime="{local.isoformat()}">{local:%b %d, %Y}</time>')
+
+
+def pass_card(entry, outside_snapshot=None, *, historical=False):
     mode = entry["mode"]
     pass_key = f'{mode}:{entry["pass_id"]}'
     excluded = entry["states"].get("skipped", 0) if mode == "upgrade" else 0
@@ -208,21 +232,21 @@ def pass_card(entry, outside_snapshot=None):
     total = entry["total"] - excluded
     percent = 100 * processed / total if total else 0
     status = entry["status"]
-    status_label = {"in_progress": "In progress", "reconciling": "Reconciling", "complete": "Complete"}[status]
-    notes = []
+    status_label = {"in_progress": "In Progress", "reconciling": "Reconciling", "complete": "Complete"}[status]
+    notes = [snapshot_start(entry)] if historical else []
     if mode == "upgrade":
-        notes.extend((f'Started {timestamp(entry["started_at"])}', f"{excluded:,} excluded or skipped"))
+        notes.append(f"{excluded:,} excluded or skipped")
         if no_upgrade := entry["states"].get("no_upgrade", 0):
             notes.append(f"{no_upgrade:,} with no suitable upgrade")
     elif status == "complete":
-        notes.append("Monitoring late imports")
+        notes.append("Monitoring Late Imports")
     elif status == "reconciling":
-        notes.append("Waiting for downloads or imports")
+        notes.append("Waiting for Downloads or Imports")
     note = '<p class="pass-note">' + "".join(f"<span>{item}</span>" for item in notes) + "</p>" if notes else ""
     metrics = [
         ("Remaining", entry["remaining"], "", ""),
-        ("Verified imports", entry["successful"], "positive", "verified_import"),
-        ("Outstanding downloads", entry["outstanding"], "", "outstanding"),
+        ("Verified Imports", entry["successful"], "positive", "verified_import"),
+        ("Outstanding Downloads", entry["outstanding"], "", "outstanding"),
         ("Needs Review", entry["needs_review"], "warning-text", "needs-review"),
     ]
     counts = []
@@ -234,17 +258,13 @@ def pass_card(entry, outside_snapshot=None):
         counts.append(f'<div><dt>{label}</dt><dd class="{tone}">{value}</dd></div>')
     scope = "eligible movies" if mode == "upgrade" else "movies"
     snapshot_note = ""
-    if mode == "recovery":
-        snapshot = entry["snapshotted_at"]
-        snapshot_date = datetime.fromisoformat(snapshot).astimezone().strftime("%b %d, %Y")
-        comparison = ""
-        if outside_snapshot is not None:
-            comparison = f" · {outside_snapshot:,} with files outside this snapshot"
-        snapshot_note = (f'<p class="pass-snapshot">Total as of '
-                         f'<time datetime="{escape(snapshot, quote=True)}">{snapshot_date}</time>{comparison}</p>')
+    if outside_snapshot is not None:
+        noun = "Movie" if outside_snapshot == 1 else "Movies"
+        snapshot_note = (f'<p class="pass-snapshot" title="Counts current Radarr movies with files outside this snapshot">'
+                         f'{outside_snapshot:,} {noun} Added Since Snapshot</p>')
     return f"""<section class="surface pass">
       <div class="pass-heading">
-        <h2>{mode.title()} pass {entry["pass_id"]}</h2>
+        <h2>{mode.title()} Pass {entry["pass_id"]}</h2>
         <span class="pass-status {status}">{status_label}</span>
       </div>
       <div class="pass-progress">
@@ -260,11 +280,11 @@ def pass_card(entry, outside_snapshot=None):
 
 def empty_pass(mode, preview):
     if mode == "recovery":
-        title, detail = "Recovery pass", "Initialize a recovery snapshot to see progress."
+        title, detail = "Recovery Pass", "Initialize a recovery snapshot to see progress."
     elif preview:
         title, detail = "Preview", "No searches or grabs are submitted."
     else:
-        title, detail = "Current pass", "Waiting for the first library snapshot."
+        title, detail = "Current Pass", "Waiting for the first library snapshot."
     return f'<section class="surface pass pass-summary"><h2>{title}</h2><p class="empty">{detail}</p></section>'
 
 
@@ -278,17 +298,17 @@ def history_controls(passes, mode, current):
     cards = []
     for entry in passes:
         key = f'{entry["mode"]}:{entry["pass_id"]}'
-        options.append(f'<option value="{key}">{entry["mode"].title()} pass {entry["pass_id"]}</option>')
+        options.append(f'<option value="{key}">{entry["mode"].title()} Pass {entry["pass_id"]}</option>')
         if entry is not current:
-            cards.append(f'<template id="history-pass-{key}">{pass_card(entry)}</template>')
+            cards.append(f'<template id="history-pass-{key}">{pass_card(entry, historical=True)}</template>')
     return f"""<section class="surface pass-history" id="pass-reports">
-    <div class="section-heading"><h2>Pass reports</h2>
+    <div class="section-heading"><h2>Pass Reports</h2>
       <div class="history-picker"><label for="history-pass">Pass</label>
         <select id="history-pass">{"".join(options)}</select></div>
     </div>
     <div class="history-links">
-      <a id="history-download" href="api/v1/diagnostics?download=1&amp;{filters}">Full history</a>
-      <a id="history-unsuccessful" title="Includes unsuccessful and unresolved outcomes" href="api/v1/unsuccessful?download=1&amp;{filters}">Failed history</a>
+      <a id="history-download" href="api/v1/diagnostics?download=1&amp;{filters}">Full History</a>
+      <a id="history-unsuccessful" title="Includes unsuccessful and unresolved outcomes" href="api/v1/unsuccessful?download=1&amp;{filters}">Failed History</a>
       <a id="history-summary" href="api/v1/passes?{filters}">Summary</a>
     </div>
     <div id="history-card" hidden></div>
@@ -299,7 +319,7 @@ def history_controls(passes, mode, current):
 
 STYLE = Path(__file__).with_name("progress.css").read_text(encoding="utf-8")
 SCRIPT = Path(__file__).with_name("progress.js").read_text(encoding="utf-8")
-WAITING_PAGE = b"<!doctype html><title>Rescanarr progress</title><p>Waiting for the first worker update.</p>"
+WAITING_PAGE = b"<!doctype html><title>Rescanarr Progress</title><p>Waiting for the first worker update.</p>"
 
 
 def library_header(library):
@@ -310,7 +330,7 @@ def library_header(library):
     checked = library["library_checked_at"]
     checked_note = (f'<p class="library-checked">Checked <time datetime="{datetime.fromtimestamp(checked).astimezone().isoformat()}">{timestamp(checked)}</time></p>'
                     if checked is not None else "")
-    return f'<p>Radarr library · <strong>{library["library_size"]:,}</strong> movies{with_files}</p>{checked_note}'
+    return f'<p>Radarr Library · <strong>{library["library_size"]:,}</strong> movies{with_files}</p>{checked_note}'
 
 
 class Dashboard:
@@ -332,9 +352,9 @@ class Dashboard:
         radarr = config.radarr_web_url or config.radarr_url
         sab = config.sabnzbd_web_url or config.sabnzbd_url
         next_title = movie_link(next_movie, radarr) if next_movie else "None"
-        movie_label = "Current movie" if status == "Searching Radarr" else "Next movie"
+        movie_label = "Current Movie" if status == "Searching Radarr" else "Next Movie"
         preview = config.execution == "preview"
-        mode = f"{config.mode.title()} · {config.execution}"
+        mode = f"{config.mode.title()} · {title_case(config.execution)}"
         with reporting.open_report(config.state_dir, config.radarr_url) as db:
             pass_rows = reporting.summaries(db)
             activity = activity_panels(db, config.mode, radarr, report_secrets(config))
@@ -342,36 +362,37 @@ class Dashboard:
         outside_snapshot = (library["outside_snapshot"] if library and current and config.mode == "recovery"
                             and library["recovery_pass_id"] == current["pass_id"] else None)
         current_panel = pass_card(current, outside_snapshot) if current else empty_pass(config.mode, preview)
+        snapshot_status = f'<p class="snapshot-start">{snapshot_start(current)}</p>' if current else ""
         library_status = library_header(library)
         if queue:
             check_time = f'<time data-checked="{queue.checked_at}">{timestamp(queue.checked_at)}</time>'
         else:
-            check_time = "Not checked"
+            check_time = "Not Checked"
         html = f"""<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Rescanarr progress</title>
+<title>Rescanarr Progress</title>
 <style>{STYLE}</style>
 </head>
 <body>
 <main id="rescanarr-progress">
-<header class="topbar"><div class="brand"><span class="brand-icon" aria-hidden="true">↻</span>Rescanarr</div><span class="sample" data-live="mode">{mode}</span></header>
+<header class="topbar"><div class="brand"><span class="brand-icon" aria-hidden="true">↻</span>Rescanarr</div></header>
 <div class="content">
   <div class="page-heading" data-live="page-heading">
-    <div><h1>Library progress</h1>{library_status}</div>
-    <nav aria-label="Radarr shortcuts">
-      {link(radarr + "/activity/queue", "Radarr queue")}
-      {link(radarr + "/activity/history", "Radarr history")}
+    <div><h1>Library Progress</h1><p class="operating-mode">{mode}</p>{snapshot_status}{library_status}</div>
+    <nav aria-label="Radarr Shortcuts">
+      {link(radarr + "/activity/queue", "Radarr Queue")}
+      {link(radarr + "/activity/history", "Radarr History")}
     </nav>
   </div>
   <div class="overview">
     <div class="dashboard-slot" data-live="progress">{current_panel}</div>
     <section class="surface queue" data-live="live-work">
-      <div class="worker" aria-label="Worker status">
-        <div class="worker-message"><strong>{escape(status)}</strong><p>{movie_label} {next_title}</p></div>
-        <div class="worker-time"><span>Last checked</span><strong>{check_time}</strong><span id="rescanarr-stale" hidden>Update overdue</span></div>
+      <div class="worker" aria-label="Worker Status">
+        <div class="worker-message"><strong>{escape(title_case(status))}</strong><p>{movie_label} {next_title}</p></div>
+        <div class="worker-time"><span>Last Checked</span><strong>{check_time}</strong><span id="rescanarr-stale" hidden>Update Overdue</span></div>
       </div>
       {queue_panel(queue, self.last_good_queue, sab)}
       <section class="post-processing">{post_processing_panel(post_processing)}</section>

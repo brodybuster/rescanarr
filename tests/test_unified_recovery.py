@@ -150,15 +150,15 @@ class RecoveryWorkerTests(unittest.TestCase):
             self.assertEqual(scan.report_data()["library"], expected)
             self.assertEqual(recovery_status(scan.db, 1)["total"], 1)
         dashboard = (self.config.report_dir / "progress.html").read_text()
-        self.assertIn("Radarr library · <strong>3</strong> movies · <strong>2</strong> with files", dashboard)
-        self.assertIn("1 with files outside this snapshot", dashboard)
+        self.assertIn("Radarr Library · <strong>3</strong> movies · <strong>2</strong> with files", dashboard)
+        self.assertIn("1 Movie Added Since Snapshot", dashboard)
         self.assertIn('class="library-checked"', dashboard)
         self.assertNotIn("Filter by title", dashboard)
         self.radarr.movies.side_effect = requests.Timeout
         self.tick(PASS_RECHECK_SECONDS, mode="upgrade")
         dashboard = (self.config.report_dir / "progress.html").read_text()
-        self.assertIn("Radarr library · <strong>3</strong> movies · <strong>2</strong> with files", dashboard)
-        self.assertNotIn("with files outside this snapshot", dashboard)
+        self.assertIn("Radarr Library · <strong>3</strong> movies · <strong>2</strong> with files", dashboard)
+        self.assertNotIn("Added Since Snapshot", dashboard)
         with self.database() as scan:
             self.assertEqual(scan.report_data()["library"], expected)
 
@@ -218,7 +218,7 @@ class RecoveryWorkerTests(unittest.TestCase):
             self.assertEqual(dashboard_downloads(scan.db)[0]["download_id"], "SAB_QUEUED")
         html = (self.config.report_dir / "progress.html").read_text()
         self.assertNotIn("4 removed from Radarr", html)
-        self.assertIn("Recovery pass 1 · Removed from Radarr", html)
+        self.assertIn("Recovery Pass 1 · Removed from Radarr", html)
         self.assertIn("api/v1/movies/6/attempts?mode=recovery&amp;pass_id=1", html)
         self.assertNotIn("SAB_QUEUED", html)
 

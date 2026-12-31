@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.10 (2026-12-31)
+
+- Show mode, execution level, and snapshot start under Library Progress before the current Radarr counts.
+- Shorten the recovery snapshot comparison and use Title Case for dashboard headings, controls, and status labels.
+
 ## 1.0.9 (2026-12-31)
 
 - Show the SABnzbd check time once in the status banner.
