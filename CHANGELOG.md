@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.8 (2026-12-31)
+
+- Show the removal count in Pass reports and omit it from the progress card.
+- Style Activity search results as status badges, aligned with download and import statuses.
+- Give SABnzbd filenames a full row, show download progress underneath, and omit the redundant movie category label.
+
 ## 1.0.7 (2026-12-31)
 
 - Align Activity dates and status badges on narrow portrait screens. Open diagnostics from movie titles in Activity and Pass reports, and keep download IDs and attempt counts in the diagnostic record.

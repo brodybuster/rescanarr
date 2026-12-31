@@ -95,7 +95,11 @@ def activity_panels(db, mode, radarr_url, secrets):
     imports = reporting.sanitize([dict(row) for row in reporting.dashboard_imports(db, mode)], secrets) if db else []
     for row in searches:
         result = (row["result"] or "Result unavailable").replace("_", " ")
-        row["detail"] = f"Saved recovery check · {result}" if row.get("historical") else result.capitalize()
+        row["label"] = result.capitalize()
+        row["tone"] = ("warning-text" if result.casefold() in ("candidate selected", "suitable release found")
+                       else "neutral")
+        if row.get("historical"):
+            row["detail"] = "Saved recovery check"
     for row in downloads:
         removed = row["removed_at"] is not None
         row["detail"] = f'{row["mode"].title()} pass {row["pass_id"]}'
@@ -147,9 +151,11 @@ def queue_job(job):
                     f'aria-label="Job progress">{percent}%</progress><span>{percent}%{eta}</span></div>')
     if not progress:
         progress = f'<span class="queued">{caption}</span>'
+    category = job.category.strip()
+    label = (f'<span class="job-category">{escape(category[:50])}</span>'
+             if category and category.casefold() != "movies" else "")
     return (f'<li><strong class="job-title">{escape(job.title)}</strong>'
-            f'<span class="job-category">{escape(job.category[:50])}</span>'
-            f'{progress}</li>')
+            f'<div class="job-meta">{progress}{label}</div></li>')
 
 
 def queue_panel(queue, last_good, sab_url):
@@ -212,9 +218,6 @@ def pass_card(entry, outside_snapshot=None):
         notes.append("Monitoring late imports")
     elif status == "reconciling":
         notes.append("Waiting for downloads or imports")
-    if removed := entry["removed"]:
-        notes.append(f'<a href="#pass-reports" data-report="removed" data-pass="{pass_key}">'
-                     f'{removed:,} removed from Radarr</a>')
     note = '<p class="pass-note">' + "".join(f"<span>{item}</span>" for item in notes) + "</p>" if notes else ""
     metrics = [
         ("Remaining", entry["remaining"], "", ""),

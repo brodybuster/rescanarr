@@ -217,7 +217,7 @@ class RecoveryWorkerTests(unittest.TestCase):
             self.assertEqual(details["attempts"][0]["detail"], "Historical unpack failure")
             self.assertEqual(dashboard_downloads(scan.db)[0]["download_id"], "SAB_QUEUED")
         html = (self.config.report_dir / "progress.html").read_text()
-        self.assertIn("4 removed from Radarr", html)
+        self.assertNotIn("4 removed from Radarr", html)
         self.assertIn("Recovery pass 1 · Removed from Radarr", html)
         self.assertIn("api/v1/movies/6/attempts?mode=recovery&amp;pass_id=1", html)
         self.assertNotIn("SAB_QUEUED", html)

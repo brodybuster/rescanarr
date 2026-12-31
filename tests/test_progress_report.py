@@ -193,7 +193,8 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                     INSERT INTO diagnostics (mode,pass_id,movie_id,execution,searched_at,outcome,data) VALUES
                       ('upgrade',1,1,'active',1800000299,'candidate_selected','{}'),
                       ('recovery',2,14,'active',1800000300,'candidate_selected','{}'),
-                      ('recovery',2,14,'active',1800000301,'search_api_failure','{}');
+                      ('recovery',2,14,'active',1800000301,'search_api_failure','{}'),
+                      ('recovery',1,11,'active',1800000302,'candidate_selected','{}');
                     INSERT INTO download_attempts
                       (mode,pass_id,id,movie_id,posting,title,indexer,requested_at,previous_event_id,state,detail,
                        updated_at,download_id,imported_movie_id) VALUES
@@ -235,6 +236,7 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                 self.assertNotIn("<h2>Needs Review</h2>", html)
                 self.assertIn("Upgrade outstanding", downloads)
                 self.assertIn("Recovery outstanding", downloads)
+                self.assertIn('<span class="outcome-tag warning-text">Queued for download</span><time>', downloads)
                 self.assertIn("Upgrade pass 1", downloads)
                 self.assertIn("Recovery pass 1", downloads)
                 self.assertIn('href="api/v1/movies/12/attempts?mode=recovery&amp;pass_id=1">Recovery outstanding (2025)</a>',
@@ -246,7 +248,8 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                 if mode == "recovery":
                     self.assertIn("Saved recovery check", searches)
                     self.assertEqual(searches.count("Recovery failure"), 1)
-                    self.assertIn("Search api failure", searches)
+                    self.assertIn('<span class="outcome-tag warning-text">Candidate selected</span><time>', searches)
+                    self.assertIn('<span class="outcome-tag neutral">Search api failure</span><time>', searches)
                     self.assertNotIn("Upgrade search", searches)
                     self.assertIn("Migrated confirmed", imports)
                     self.assertIn("Manual recovery import", imports)
@@ -258,6 +261,7 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                 else:
                     self.assertIn('href="api/v1/movies/1/attempts?mode=upgrade&amp;pass_id=1">Upgrade search</a>',
                                   searches)
+                    self.assertIn('<span class="outcome-tag warning-text">Suitable release found</span><time>', searches)
                     self.assertNotIn("Saved recovery check", searches)
                     self.assertIn("Upgrade imported", imports)
                     self.assertNotIn("Migrated confirmed", imports)
@@ -280,13 +284,24 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
         dashboard.publish(self.config, queue, "Waiting", post_processing=PostProcessingSnapshot(1800000060, 0))
         self.assertIn('<span class="section-count">0 jobs</span>', dashboard.page.decode())
 
-    def test_queue_filenames_are_rendered_in_full(self):
+    def test_queue_renders_filenames_above_progress_and_hides_only_movie_category(self):
         dashboard = Dashboard()
         filename = "Long.Release." + "filename." * 22 + "End.mkv"
-        job = QueueJob(filename, "movies", "Queued", None, "")
-        dashboard.publish(self.config, QueueSnapshot(1800000000, "Busy", total=1, jobs=(job,)), "Waiting",
-                          post_processing=PostProcessingSnapshot(1800000001, 1, (job,)))
-        self.assertEqual(dashboard.page.decode().count(f'<strong class="job-title">{filename}</strong>'), 2)
+        downloading = QueueJob(filename, "movies", "Downloading", 68, "0:03:00")
+        queued = QueueJob("Another title", "tv", "Queued", None, "")
+        extracting = QueueJob("Completed download", "movies", "Extracting", None, "")
+        dashboard.publish(self.config,
+                          QueueSnapshot(1800000000, "Busy", total=2, jobs=(downloading, queued)),
+                          "Waiting", post_processing=PostProcessingSnapshot(1800000001, 2, (extracting, queued)))
+        html = dashboard.page.decode()
+        self.assertIn(f'<strong class="job-title">{filename}</strong><div class="job-meta">'
+                      '<div class="job-progress"><progress max="100" value="68"', html)
+        self.assertIn('<span>68% · 0:03:00</span>', html)
+        self.assertNotIn('<span class="job-category">movies</span>', html)
+        self.assertIn('<strong class="job-title">Completed download</strong><div class="job-meta">'
+                      '<span class="queued">Extracting</span></div>', html)
+        self.assertEqual(html.count('<span class="job-category">tv</span>'), 2)
+        self.assertEqual(html.count('<span class="queued">Queued</span>'), 2)
 
     def test_web_server_serves_progress_and_does_not_serve_config_files(self):
         (self.path / "config.yaml").write_text("private-host-settings")
