@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import json
 import logging
 import os
 import re
@@ -20,7 +21,7 @@ from library_state import api_error, blocked, clean, diagnostic, state_lock, tri
 from release_policy import empty_outcome, evaluate, search_report
 import downloads
 import recovery_worker
-from reporting import open_report
+from reporting import open_report, recovery_review_movies
 
 CONFIG_PATH = Path("/config")
 POLL_SECONDS = 60
@@ -234,6 +235,17 @@ class RadarrClient:
 
     def get(self, path, **query):
         return self.request("GET", path, params=query)
+
+    def tag_recovery_review(self, movie_ids):
+        label = "needs-review"
+        tag = next((tag for tag in self.get("tag") if tag["label"] == label), None)
+        if tag is None:
+            tag = self.request("POST", "tag", json={"label": label})
+        tag_id = tag["id"]
+        movies = self.request("PUT", "movie/editor", json={
+            "movieIds": sorted(movie_ids), "tags": [tag_id], "applyTags": "add",
+        })
+        return {movie["id"] for movie in movies if tag_id in movie["tags"]}
 
     def movies(self):
         rows = self.get("movie")
@@ -689,6 +701,33 @@ def refresh_library(scan, client):
             return movies
 
 
+def sync_recovery_review_tag(scan, client, pass_id):
+    db = scan.db
+    current = recovery_review_movies(db, pass_id)
+    previous = db.execute("SELECT review_ids,pending_ids FROM recovery_review_tags WHERE pass_id=?",
+                          (pass_id,)).fetchone()
+    if previous is None:
+        with db:
+            db.execute("INSERT INTO recovery_review_tags VALUES (?,?,'[]')",
+                       (pass_id, json.dumps(sorted(current))))
+        return
+    review_ids, pending_ids = (set(json.loads(value)) for value in previous)
+    pending = (pending_ids | (current - review_ids)) & current
+    if current != review_ids or pending != pending_ids:
+        with db:
+            db.execute("UPDATE recovery_review_tags SET review_ids=?,pending_ids=? WHERE pass_id=?",
+                       (json.dumps(sorted(current)), json.dumps(sorted(pending)), pass_id))
+    if pending:
+        try:
+            applied = client.tag_recovery_review(pending)
+        except API_ERRORS as error:
+            scan.logger.warning("Recovery review tagging will retry (%s)", type(error).__name__)
+            return
+        with db:
+            db.execute("UPDATE recovery_review_tags SET pending_ids=? WHERE pass_id=?",
+                       (json.dumps(sorted(pending - applied)), pass_id))
+
+
 def run_once(config: AppConfig, logger: logging.Logger) -> None:
     client = RadarrClient(config.radarr_url, config.api_key, config.request_timeout)
     sab = Sabnzbd(config.sabnzbd_url, config.sabnzbd_api_key_file, config.sabnzbd_api_key)
@@ -727,6 +766,14 @@ def run_once(config: AppConfig, logger: logging.Logger) -> None:
                 pass
             # HTTP failures are represented by status/type in diagnostics, even for malformed responses.
             scan.secrets = tuple(secret for secret in scan.secrets if isinstance(secret, str))
+            tag_pass = None
+            if config.mode == "recovery" and config.execution == "active":
+                snapshot = recovery_worker.latest_pass(scan.db)
+                if snapshot:
+                    tag_pass = snapshot["id"]
+                    if not scan.db.execute("SELECT 1 FROM recovery_review_tags WHERE pass_id=?",
+                                           (tag_pass,)).fetchone():
+                        sync_recovery_review_tag(scan, client, tag_pass)
             try:
                 reason = sab.poll()
                 library = refresh_library(scan, client)
@@ -752,6 +799,8 @@ def run_once(config: AppConfig, logger: logging.Logger) -> None:
                 scan.status(f"Waiting for Radarr ({type(error).__name__})")
                 raise
             finally:
+                if tag_pass is not None:
+                    sync_recovery_review_tag(scan, client, tag_pass)
                 report = scan.report_data()
                 if config.mode == "recovery":
                     snapshot = recovery_worker.latest_pass(scan.db)

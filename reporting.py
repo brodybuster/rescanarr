@@ -156,9 +156,9 @@ def needs_review(mode, state, group):
     return state not in ("pending", "searching", "waiting_radarr") and group in REVIEW_CATEGORIES
 
 
-def recovery_review_count(db, pass_id):
+def recovery_review_movies(db, pass_id):
     rows = db.execute("""
-        SELECT m.state,m.outcome,a.state,count(*)
+        SELECT m.id,m.state,m.outcome,a.state
         FROM recovery_movies m
         LEFT JOIN download_attempts a ON a.mode='recovery' AND a.pass_id=m.pass_id AND a.movie_id=m.id
             AND a.id=(SELECT max(id) FROM download_attempts WHERE mode='recovery'
@@ -166,10 +166,9 @@ def recovery_review_count(db, pass_id):
         WHERE m.pass_id=? AND m.state NOT IN ('pending','searching','waiting_radarr')
           AND NOT EXISTS (SELECT 1 FROM library_removals r
                 WHERE r.mode='recovery' AND r.pass_id=m.pass_id AND r.movie_id=m.id)
-        GROUP BY m.state,m.outcome,a.state
     """, (pass_id,))
-    return sum(count for state, outcome, latest, count in rows
-               if needs_review("recovery", state, category(state, outcome, latest)))
+    return {movie_id for movie_id, state, outcome, latest in rows
+            if needs_review("recovery", state, category(state, outcome, latest))}
 
 
 def summaries(db, mode=None, pass_id=None):
@@ -207,7 +206,7 @@ def summaries(db, mode=None, pass_id=None):
                                status=("complete" if row["completed_at"] is not None else
                                        "reconciling" if not stats["remaining"] and stats["outstanding"] else
                                        "in_progress"),
-                               needs_review=recovery_review_count(db, row["id"]), late_reconciliation="enabled"))
+                               needs_review=len(recovery_review_movies(db, row["id"])), late_reconciliation="enabled"))
     return result
 
 

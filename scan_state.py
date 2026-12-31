@@ -87,6 +87,11 @@ class ScanState:
                     searched_at INTEGER NOT NULL,
                     result TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS recovery_review_tags (
+                    pass_id INTEGER PRIMARY KEY REFERENCES recovery_passes(id) ON DELETE CASCADE,
+                    review_ids TEXT NOT NULL,
+                    pending_ids TEXT NOT NULL
+                );
             """ + SCHEMA + "COMMIT;")
             with self.db:
                 self.db.execute("INSERT OR IGNORE INTO worker (id, radarr_url) VALUES (1, ?)",

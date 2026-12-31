@@ -2,6 +2,10 @@
 
 A recovery pass uses the installed-file library snapshot created by `recovery init`. The dashboard labels the pass total with its snapshot date. New movies remain outside that pass, so the original total can differ from the current Radarr library. The header reports the current number of Radarr movies and how many have files, as of the most recent successful library check. The current recovery card counts movies that have files at that check and whose Radarr IDs are outside its snapshot. That count can include movies that were in Radarr without a file when the snapshot was created. The same pass resumes after a restart and after switching from upgrade back to recovery. The console and dashboard show when search work is exhausted, some downloads remain outstanding, or the pass is complete. Late import checks continue through subsequent passes and while running either operating mode with active or search-only execution.
 
+## Needs Review in Radarr
+
+Active recovery adds the `needs-review` tag in Radarr when a movie enters **Needs Review**. Use that tag to filter movies in Radarr. The first check records any existing review items without tagging them. A restart keeps that baseline, and failed tag updates retry while the movie still needs review. Clear the tag in Radarr when you are done. A movie that leaves and later re-enters Needs Review can be tagged again.
+
 ## Library removals
 
 Once an hour during active or search-only execution, the worker checks the current snapshots for both modes against Radarr’s library. A movie counts as removed when it is absent from a valid library response and its movie endpoint returns HTTP 404. Movies still listed without a media file remain in the snapshot. A failed library check or an inconclusive movie response leaves the saved results unchanged and is retried on a later worker tick. Preview displays saved removals.

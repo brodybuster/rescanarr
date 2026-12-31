@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.12 (2026-12-31)
+
+- Add the Radarr `needs-review` tag when a movie newly enters Needs Review during active recovery.
+
 ## 1.0.11 (2026-12-31)
 
 - Show an estimated recovery completion time after 10 timed, verified imports in the current pass.

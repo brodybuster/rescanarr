@@ -8,13 +8,14 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import requests
 
 import app
+from app import RadarrClient
 from downloads import classify
 from library_state import posting_key
 from migration import ATTEMPT_COLUMNS, MOVIE_COLUMNS, migrate, read_source
@@ -91,6 +92,7 @@ class RecoveryWorkerTests(unittest.TestCase):
         self.radarr.download_history.return_value = []
         self.radarr.recovery_client.return_value = 7
         self.radarr.check_download_client.return_value = None
+        self.radarr.tag_recovery_review.side_effect = set
         self.radarr.get.side_effect = self.get
         self.radarr.releases.return_value = [release("original")]
 
@@ -125,6 +127,50 @@ class RecoveryWorkerTests(unittest.TestCase):
 
     def grab(self, title="original", download_id="SAB_1"):
         return self.event(download_id, event_id=2, kind="grabbed", guid=title, indexerId=2, downloadClient="SABnzbd")
+
+    def test_review_tags_only_follow_new_transitions_and_retry_after_restart(self):
+        self.initialize()
+        self.sab.poll.return_value = "Paused"
+        with self.database() as scan, scan.db:
+            scan.db.execute("UPDATE recovery_movies SET state='searched',outcome='download_failed'")
+            scan.db.execute("INSERT INTO recovery_movies (pass_id,id,title,year) VALUES (1,4,'New Movie',2001)")
+        self.tick()
+        self.tick(60)
+        self.radarr.tag_recovery_review.assert_not_called()
+
+        with self.database() as scan, scan.db:
+            scan.db.execute("UPDATE recovery_movies SET state='searched',outcome='download_failed' WHERE id=4")
+        self.tick(60, execution="search-only")
+        self.radarr.tag_recovery_review.assert_not_called()
+        self.radarr.tag_recovery_review.side_effect = [requests.Timeout(), {4}, {4}]
+        self.tick(60)
+        self.tick(60)
+        self.tick(60)
+        self.assertEqual([call.args for call in self.radarr.tag_recovery_review.call_args_list], [({4},), ({4},)])
+
+        with self.database() as scan, scan.db:
+            scan.db.execute("UPDATE recovery_movies SET outcome='radarr_download_succeeded' WHERE id=4")
+        self.tick(60)
+        self.assertEqual(self.radarr.tag_recovery_review.call_count, 2)
+        with self.database() as scan, scan.db:
+            scan.db.execute("UPDATE recovery_movies SET outcome='post_processing_failed' WHERE id=4")
+        self.tick(60)
+        self.assertEqual(self.radarr.tag_recovery_review.call_count, 3)
+
+    def test_radarr_review_tag_is_created_once_and_added_in_bulk(self):
+        client = RadarrClient("http://radarr.test", "fixture-key")
+        tag = {"id": 7, "label": "needs-review"}
+        replies = [[], tag, [{"id": 3, "tags": [5, 7]}], [tag], [{"id": 4, "tags": [7]}]]
+        with patch.object(client, "request", side_effect=replies) as request:
+            self.assertEqual(client.tag_recovery_review({3, 4}), {3})
+            self.assertEqual(client.tag_recovery_review({4}), {4})
+        self.assertEqual(request.call_args_list, [
+            call("GET", "tag", params={}),
+            call("POST", "tag", json={"label": "needs-review"}),
+            call("PUT", "movie/editor", json={"movieIds": [3, 4], "tags": [7], "applyTags": "add"}),
+            call("GET", "tag", params={}),
+            call("PUT", "movie/editor", json={"movieIds": [4], "tags": [7], "applyTags": "add"}),
+        ])
 
     def test_preview_is_read_only_and_recovery_requires_initialization(self):
         app.run_once(replace(self.config, execution="preview"), self.logger)
