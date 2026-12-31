@@ -12,17 +12,25 @@
   const state = {
     pass: typeof stored?.pass === "string" ? stored.pass : "",
     opened: new Set(Array.isArray(stored?.opened) ? stored.opened : []),
+    activity: ["searches", "downloads", "imports"].includes(stored?.activity) ? stored.activity : "searches",
+    expandedActivity: new Set(Array.isArray(stored?.expandedActivity) ? stored.expandedActivity : []),
+    filteredClosed: new Set(Array.isArray(stored?.filteredClosed) ? stored.filteredClosed : []),
+    titleFilter: typeof stored?.titleFilter === "string" ? stored.titleFilter : "",
     scroll: Number.isFinite(stored?.scroll) ? stored.scroll : 0
   };
   let restoring = true;
   let requestNumber = 0;
   let refreshing = false;
   let scrollFrame;
+  let loadedReport;
   history.scrollRestoration = "manual";
 
   function save() {
     try {
-      sessionStorage.setItem(storageKey, JSON.stringify({ ...state, opened: [...state.opened] }));
+      sessionStorage.setItem(storageKey, JSON.stringify({
+        ...state, opened: [...state.opened], expandedActivity: [...state.expandedActivity],
+        filteredClosed: [...state.filteredClosed]
+      }));
     } catch (_) {
       // The dashboard still works when storage is unavailable.
     }
@@ -89,7 +97,13 @@
       details.dataset.key = `${filters.get("mode")}:${filters.get("pass_id")}:${section.dataset.key}:${category}`;
       details.open = state.opened.has(details.dataset.key);
       const heading = document.createElement("summary");
-      heading.textContent = `${label} (${group.length})`;
+      const caption = document.createElement("span");
+      caption.textContent = label;
+      const count = document.createElement("span");
+      count.className = "report-count";
+      count.textContent = new Intl.NumberFormat(document.documentElement.lang).format(group.length);
+      heading.append(caption, count);
+      details.dataset.category = category;
       const list = document.createElement("ul");
       details.append(heading, list);
       for (const movie of group) {
@@ -118,7 +132,7 @@
       if (!review) return null;
       const empty = document.createElement("p");
       empty.className = "empty";
-      empty.textContent = "No movies need review in this pass.";
+      empty.textContent = state.titleFilter.trim() ? "No matching movies need review." : "No movies need review in this pass.";
       section.append(empty);
     }
     return section;
@@ -143,23 +157,80 @@
     return filters;
   }
 
+  function filterInput() {
+    return byId("history-filter");
+  }
+
+  function renderOutcomes() {
+    if (!loadedReport?.target.isConnected) return;
+    const {target, filters, movies} = loadedReport;
+    const query = state.titleFilter.trim().toLocaleLowerCase();
+    const matches = query ? movies.filter(movie => movie.title.toLocaleLowerCase().includes(query)) : movies;
+    const incoming = document.createDocumentFragment();
+    for (const review of [true, false]) {
+      const group = outcomeGroup(matches, filters, review);
+      if (group) incoming.append(group);
+    }
+    withScrollAnchor(() => {
+      syncOutcomes(target, incoming);
+      for (const details of target.querySelectorAll("details[data-key]")) {
+        details.open = query ? !state.filteredClosed.has(details.dataset.key) : state.opened.has(details.dataset.key);
+      }
+    });
+  }
+
+  function showActivity() {
+    for (const tab of dashboard.querySelectorAll("[data-activity-tab]")) {
+      tab.setAttribute("aria-pressed", String(tab.dataset.activityTab === state.activity));
+    }
+    for (const panel of dashboard.querySelectorAll("[data-activity-panel]")) {
+      const key = panel.dataset.activityPanel;
+      const expanded = state.expandedActivity.has(key);
+      panel.hidden = key !== state.activity;
+      for (const row of panel.querySelectorAll("[data-extra]")) row.hidden = !expanded;
+      const button = panel.querySelector(".show-activity");
+      if (button) {
+        button.setAttribute("aria-expanded", String(expanded));
+        button.textContent = expanded ? "Show fewer" : "Show more";
+      }
+    }
+  }
+
+  async function jumpToReport(link) {
+    const select = selector();
+    if (!select) return;
+    state.titleFilter = "";
+    filterInput().value = "";
+    state.pass = link.dataset.pass;
+    const filters = showSummary();
+    if (await loadOutcomes(filters, true)) {
+      const target = link.dataset.report === "needs-review"
+        ? byId("history-outcomes").querySelector('[data-key="needs-review"] h3')
+        : byId("history-outcomes").querySelector(`details[data-category="${link.dataset.report}"]`);
+      if (target?.nodeName === "DETAILS") target.open = true;
+      const heading = target?.querySelector("summary") || target || byId("pass-reports").querySelector("h2");
+      heading.tabIndex = heading.nodeName === "SUMMARY" ? 0 : -1;
+      heading.focus({preventScroll: true});
+      heading.scrollIntoView({block: "start"});
+    }
+  }
+
   async function loadOutcomes(filters, changing) {
     const target = byId("history-outcomes");
     if (!filters || !target) return;
     const request = ++requestNumber;
-    if (changing || !target.childElementCount && !target.textContent) target.textContent = "Loading pass outcomes";
+    if (changing || !target.childElementCount && !target.textContent) {
+      loadedReport = null;
+      target.textContent = "Loading pass outcomes";
+    }
     try {
       const response = await fetch("api/v1/diagnostics?" + filters, {cache: "no-store"});
       if (!response.ok) throw Error(response.status);
       const report = await response.json();
       if (request !== requestNumber || !target.isConnected) return;
-      const movies = report.passes[0]?.movies || [];
-      const incoming = document.createDocumentFragment();
-      for (const review of [true, false]) {
-        const group = outcomeGroup(movies, filters, review);
-        if (group) incoming.append(group);
-      }
-      withScrollAnchor(() => syncOutcomes(target, incoming));
+      loadedReport = {target, filters, movies: report.passes[0]?.movies || []};
+      renderOutcomes();
+      return true;
     } catch (_) {
       if (request === requestNumber && !target.childElementCount) target.textContent = "Could not load the pass report.";
     }
@@ -168,8 +239,15 @@
   function updateDashboard(incoming) {
     for (const source of incoming.querySelectorAll("[data-live]")) {
       const current = dashboard.querySelector(`[data-live="${source.dataset.live}"]`);
-      if (!current?.contains(document.activeElement) && !current?.isEqualNode(source)) current?.replaceWith(source);
+      if (!current || current.isEqualNode(source)) continue;
+      const focused = document.activeElement;
+      const restoreButton = current.contains(focused) && focused.matches(".show-activity");
+      if (current.contains(focused) && !restoreButton) continue;
+      current.replaceWith(source);
+      if (restoreButton) (source.querySelector(".show-activity") ||
+        dashboard.querySelector(`[data-activity-tab="${state.activity}"]`))?.focus({preventScroll: true});
     }
+    showActivity();
     const nextHistory = incoming.querySelector("#history-region");
     if (!nextHistory) return;
     const nextSelect = nextHistory.querySelector("#history-pass");
@@ -177,6 +255,7 @@
     if (!currentSelect || !nextSelect) {
       const current = byId("history-region");
       if (!current.isEqualNode(nextHistory)) current.replaceWith(nextHistory);
+      if (filterInput()) filterInput().value = state.titleFilter;
       return;
     }
     if (currentSelect.innerHTML !== nextSelect.innerHTML) {
@@ -217,6 +296,31 @@
     }
   }
 
+  dashboard.addEventListener("click", event => {
+    const reportLink = event.target.closest("[data-report]");
+    if (reportLink && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+      event.preventDefault();
+      jumpToReport(reportLink);
+      return;
+    }
+    const tab = event.target.closest("[data-activity-tab]");
+    if (tab) {
+      state.activity = tab.dataset.activityTab;
+    } else if (event.target.closest(".show-activity")) {
+      if (state.expandedActivity.has(state.activity)) state.expandedActivity.delete(state.activity);
+      else state.expandedActivity.add(state.activity);
+    } else {
+      return;
+    }
+    showActivity();
+    save();
+  });
+  dashboard.addEventListener("input", event => {
+    if (event.target !== filterInput()) return;
+    state.titleFilter = event.target.value;
+    renderOutcomes();
+    save();
+  });
   dashboard.addEventListener("change", event => {
     if (event.target !== selector()) return;
     state.pass = selector().value;
@@ -225,8 +329,10 @@
   dashboard.addEventListener("toggle", event => {
     const details = event.target;
     if (details.nodeName !== "DETAILS" || !details.dataset.key || !details.isConnected) return;
-    if (details.open) state.opened.add(details.dataset.key);
-    else state.opened.delete(details.dataset.key);
+    const filtered = Boolean(state.titleFilter.trim());
+    const groups = filtered ? state.filteredClosed : state.opened;
+    if (details.open !== filtered) groups.add(details.dataset.key);
+    else groups.delete(details.dataset.key);
     save();
   }, true);
   window.addEventListener("scroll", () => {
@@ -241,6 +347,8 @@
     if (!restoring) state.scroll = scrollY;
     save();
   });
+  showActivity();
+  if (filterInput()) filterInput().value = state.titleFilter;
   updateStaleStatus();
   loadOutcomes(showSummary(), true).finally(() => requestAnimationFrame(() => {
     scrollTo(0, state.scroll);

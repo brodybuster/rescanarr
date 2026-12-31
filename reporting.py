@@ -60,8 +60,10 @@ def open_report(directory, radarr_url):
 def dashboard_searches(db, mode):
     if mode == "upgrade":
         return db.execute("""
-            SELECT movie_id,title,title_slug,year,searched_at AS recorded_at,result
-            FROM recent_searches ORDER BY searched_at DESC,movie_id DESC LIMIT 10
+            SELECT s.movie_id,s.title,s.title_slug,s.year,s.searched_at AS recorded_at,s.result,
+                (SELECT d.pass_id FROM diagnostics d WHERE d.mode='upgrade' AND d.movie_id=s.movie_id
+                 AND d.searched_at=s.searched_at ORDER BY d.id DESC LIMIT 1) AS pass_id
+            FROM recent_searches s ORDER BY s.searched_at DESC,s.movie_id DESC LIMIT 10
         """).fetchall()
     return db.execute("""
         WITH checks AS (
@@ -73,6 +75,8 @@ def dashboard_searches(db, mode):
             SELECT m.id,m.title,m.year,unixepoch(m.checked_at),m.outcome,1,m.pass_id,0
             FROM recovery_movies m JOIN recovery_migration migrated ON migrated.pass_id=m.pass_id
             WHERE m.release_count IS NOT NULL AND unixepoch(m.checked_at) IS NOT NULL
+              AND coalesce(m.outcome,'') NOT IN ('radarr_download_succeeded','earlier_submission_unresolved')
+              AND NOT EXISTS (SELECT 1 FROM retry_events e WHERE e.pass_id=m.pass_id AND e.movie_id=m.id)
               AND NOT EXISTS (SELECT 1 FROM diagnostics d WHERE d.mode='recovery'
                   AND d.pass_id=m.pass_id AND d.movie_id=m.id AND d.outcome!='ineligible')
         ), latest AS (
@@ -80,7 +84,7 @@ def dashboard_searches(db, mode):
                 PARTITION BY movie_id ORDER BY recorded_at DESC,historical,pass_id DESC,sequence DESC
             ) AS rank FROM checks
         )
-        SELECT movie_id,title,NULL AS title_slug,year,recorded_at,result,historical
+        SELECT movie_id,pass_id,title,NULL AS title_slug,year,recorded_at,result,historical
         FROM latest WHERE rank=1 ORDER BY recorded_at DESC,movie_id DESC LIMIT 10
     """).fetchall()
 
@@ -103,11 +107,12 @@ def dashboard_downloads(db):
 def dashboard_imports(db, mode):
     if mode == "upgrade":
         return db.execute("""
-            SELECT title,title_slug,NULL AS year,changed_at AS recorded_at
+            SELECT movie_id,pass_id,title,title_slug,NULL AS year,changed_at AS recorded_at
             FROM movies WHERE state='imported' ORDER BY changed_at DESC,pass_id DESC,movie_id DESC LIMIT 30
         """).fetchall()
     return db.execute("""
-        SELECT m.title,NULL AS title_slug,m.year,
+        SELECT m.id AS movie_id,m.pass_id,m.title,NULL AS title_slug,m.year,
+               m.outcome='radarr_download_succeeded' AS later_import,
                CASE WHEN m.outcome='radarr_download_succeeded'
                     THEN coalesce(e.recorded_at,unixepoch(m.checked_at))
                     ELSE a.updated_at END AS recorded_at,

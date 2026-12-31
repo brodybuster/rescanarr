@@ -66,22 +66,25 @@ def movie_link(row, radarr_url, title=None):
     return escape(title)
 
 
-def activity_panel(heading, rows, radarr_url, empty_message):
+def activity_panel(key, rows, radarr_url, empty_message):
     items = []
-    for row in rows:
+    for index, row in enumerate(rows):
         title = f'{row["title"]} ({row["year"]})' if row.get("year") else row["title"]
         title_link = movie_link(row, radarr_url, title)
-        if not row["title_slug"] and (href := row.get("report_url")):
-            title_link = link(href, title)
         detail = f'<p>{escape(row["detail"])}</p>' if row.get("detail") else ""
         badge = (f'<span class="outcome-tag {row["tone"]}">{escape(row["label"])}</span>'
                  if row.get("label") else "")
         when = (f'<time>{timestamp(row["recorded_at"])}</time>' if row["recorded_at"] is not None else "")
-        items.append(f'<li><div><strong>{title_link}</strong>{detail}</div>'
-                     f'<div class="outcome-status">{badge}{when}</div></li>')
+        evidence = (link(href, "Details") if (href := row.get("report_url")) else "")
+        visibility = ' data-extra hidden' if index >= 5 else ''
+        items.append(f'<li{visibility}><div><strong>{title_link}</strong>{detail}</div>'
+                     f'<div class="outcome-status">{badge}{when}{evidence}</div></li>')
     body = ('<ul class="outcome-list">' + "".join(items) + '</ul>' if items else
             f'<p class="empty">{escape(empty_message)}</p>')
-    return f'<section class="surface outcomes"><h2>{heading}</h2>{body}</section>'
+    if len(items) > 5:
+        body += '<button type="button" class="show-activity" aria-expanded="false">Show more</button>'
+    hidden = ' hidden' if key != "searches" else ''
+    return f'<div id="activity-{key}" data-live="activity-{key}" data-activity-panel="{key}"{hidden}>{body}</div>'
 
 
 def activity_panels(db, mode, radarr_url, secrets):
@@ -90,28 +93,33 @@ def activity_panels(db, mode, radarr_url, secrets):
     imports = reporting.sanitize([dict(row) for row in reporting.dashboard_imports(db, mode)], secrets) if db else []
     for row in searches:
         result = (row["result"] or "Result unavailable").replace("_", " ")
-        row["detail"] = f"Saved recovery check · {result}" if row.get("historical") else result
+        row["detail"] = f"Saved recovery check · {result}" if row.get("historical") else result.capitalize()
     for row in downloads:
         removed = row["removed_at"] is not None
-        row["detail"] = " · ".join(part for part in (
-            f'{row["mode"].title()} pass {row["pass_id"]}',
-            "Removed from Radarr" if removed else None, row["download_id"], row["detail"]
-        ) if part)
-        row["report_url"] = (f'api/v1/movies/{row["movie_id"]}/attempts'
-                             f'?mode={row["mode"]}&pass_id={row["pass_id"]}')
+        row["detail"] = f'{row["mode"].title()} pass {row["pass_id"]}'
+        if removed:
+            row["detail"] += " · Removed from Radarr"
         row["label"] = ("Download result unresolved" if removed and row["state"] == "needs_review"
                         else TRACKING_LABELS[row["state"]])
         row["tone"] = "warning-text"
     for row in imports:
-        row["detail"] = "Radarr confirmed the import for this movie"
-        if download_id := row.get("download_id"):
-            row["detail"] += f" · {download_id}"
-        row.update(label="Import confirmed", tone="positive")
-    return "".join((
-        activity_panel("Rescanarr last 10 searches", searches, radarr_url, f"No {mode} searches recorded yet."),
-        activity_panel("Rescanarr downloads", downloads, radarr_url, "No tracked downloads in upgrade or recovery."),
-        activity_panel("Rescanarr recent imports", imports, radarr_url, f"No verified {mode} imports recorded yet."),
+        row.update(label="Later Radarr import" if row.get("later_import") else "Import confirmed", tone="positive")
+    for row in (*searches, *downloads, *imports):
+        if pass_id := row.get("pass_id"):
+            row["report_url"] = (f'api/v1/movies/{row["movie_id"]}/attempts'
+                                 f'?mode={row.get("mode", mode)}&pass_id={pass_id}')
+    tabs = "".join(
+        f'<button type="button" data-activity-tab="{key}" aria-controls="activity-{key}" '
+        f'aria-pressed="{str(key == "searches").lower()}">{key.title()}</button>'
+        for key in ("searches", "downloads", "imports")
+    )
+    panels = "".join((
+        activity_panel("searches", searches, radarr_url, f"No {mode} searches recorded yet."),
+        activity_panel("downloads", downloads, radarr_url, "No tracked downloads in upgrade or recovery."),
+        activity_panel("imports", imports, radarr_url, f"No verified {mode} imports recorded yet."),
     ))
+    return (f'<section class="surface activity" id="activity"><div class="section-heading"><h2>Activity</h2>'
+            f'<div class="activity-tabs" role="group" aria-label="Activity view">{tabs}</div></div>{panels}</section>')
 
 
 def report_secrets(config):
@@ -147,7 +155,6 @@ def queue_panel(queue, last_good, sab_url):
               f'{link(sab_url, "Open SABnzbd")}</div>')
     if queue is None:
         return header + '<p class="empty">Waiting for the first queue check.</p>'
-    checked = timestamp(queue.checked_at)
     if queue.total is None:
         last_seen = f'Last successful check {timestamp(last_good)}' if last_good is not None else "No successful check yet"
         return (header + '<p class="empty"><strong>Queue unavailable</strong><br>'
@@ -161,9 +168,10 @@ def queue_panel(queue, last_good, sab_url):
     if queue.jobs:
         jobs = '<ul class="job-list">' + "".join(queue_job(job) for job in queue.jobs) + '</ul>'
     else:
-        jobs = '<p class="empty">No jobs shown.</p>' if queue.total else '<p class="empty">Download queue is empty.</p>'
-    sample = f"Showing {len(queue.jobs)} of {queue.total} jobs. " if len(queue.jobs) < queue.total else ""
-    return f'{header}{summary}{jobs}<div class="queue-note">{sample}All categories · Checked {checked}</div>'
+        jobs = '<p class="empty">Job details unavailable.</p>' if queue.total else ''
+    sample = (f'<div class="queue-note">Showing {len(queue.jobs)} of {queue.total} jobs across all categories</div>'
+              if len(queue.jobs) < queue.total else '')
+    return f'{header}{summary}{jobs}{sample}'
 
 
 def post_processing_panel(snapshot):
@@ -179,14 +187,14 @@ def post_processing_panel(snapshot):
     if snapshot.jobs:
         jobs = '<ul class="job-list">' + ''.join(queue_job(job) for job in snapshot.jobs) + '</ul>'
     else:
-        message = 'Job details unavailable.' if total else 'Post-processing queue is empty.'
-        jobs = f'<p class="empty">{message}</p>'
+        jobs = '<p class="empty">Job details unavailable.</p>' if total else ''
     sample = f'Showing {len(snapshot.jobs)} of {total} jobs · ' if len(snapshot.jobs) and len(snapshot.jobs) < total else ''
     return f'{header}{jobs}<div class="queue-note">{sample}Checked {checked}</div>'
 
 
 def pass_card(entry):
     mode = entry["mode"]
+    pass_key = f'{mode}:{entry["pass_id"]}'
     excluded = entry["states"].get("skipped", 0) if mode == "upgrade" else 0
     processed = entry["processed"] - excluded
     total = entry["total"] - excluded
@@ -203,16 +211,22 @@ def pass_card(entry):
     elif status == "reconciling":
         notes.append("Waiting for downloads or imports")
     if removed := entry["removed"]:
-        notes.append(f"{removed:,} removed from Radarr")
+        notes.append(f'<a href="#pass-reports" data-report="removed" data-pass="{pass_key}">'
+                     f'{removed:,} removed from Radarr</a>')
     note = '<p class="pass-note">' + "".join(f"<span>{item}</span>" for item in notes) + "</p>" if notes else ""
     metrics = [
-        ("Remaining", entry["remaining"], ""),
-        ("Verified imports", entry["successful"], "positive"),
-        ("Outstanding downloads", entry["outstanding"], ""),
-        ("Needs Review", entry["needs_review"], "warning-text"),
+        ("Remaining", entry["remaining"], "", ""),
+        ("Verified imports", entry["successful"], "positive", "verified_import"),
+        ("Outstanding downloads", entry["outstanding"], "", "outstanding"),
+        ("Needs Review", entry["needs_review"], "warning-text", "needs-review"),
     ]
-    counts = "".join(f'<div><dt>{label}</dt><dd class="{tone}">{count:,}</dd></div>'
-                     for label, count, tone in metrics)
+    counts = []
+    for label, count, tone, report in metrics:
+        value = f"{count:,}"
+        if report and count:
+            value = (f'<a href="#pass-reports" data-report="{report}" data-pass="{pass_key}" '
+                     f'aria-label="{label}, {value}">{value}</a>')
+        counts.append(f'<div><dt>{label}</dt><dd class="{tone}">{value}</dd></div>')
     scope = "eligible movies" if mode == "upgrade" else "movies"
     return f"""<section class="surface pass">
       <div class="pass-heading">
@@ -224,7 +238,7 @@ def pass_card(entry):
         <strong class="pass-percentage">{percent:.1f}%</strong>
         <progress aria-label="{scope.capitalize()} processed" max="{max(total, 1)}" value="{processed}"></progress>
       </div>
-      <dl class="pass-counts">{counts}</dl>
+      <dl class="pass-counts">{"".join(counts)}</dl>
       {note}
     </section>"""
 
@@ -250,7 +264,7 @@ def history_controls(passes, mode, current):
         options.append(f'<option value="{key}">{entry["mode"].title()} pass {entry["pass_id"]}</option>')
         if entry is not current:
             cards.append(f'<template id="history-pass-{key}">{pass_card(entry)}</template>')
-    return f"""<section class="surface pass-history">
+    return f"""<section class="surface pass-history" id="pass-reports">
     <div class="section-heading"><h2>Pass reports</h2>
       <div class="history-picker"><label for="history-pass">Pass</label>
         <select id="history-pass">{"".join(options)}</select></div>
@@ -258,6 +272,8 @@ def history_controls(passes, mode, current):
     <div class="history-links"><a id="history-download" href="api/v1/diagnostics?download=1">Download diagnostics</a>
       <a id="history-summary" href="api/v1/passes">JSON summary</a></div>
     <div id="history-card" hidden></div>
+    <div class="history-filter"><label for="history-filter">Filter by title</label>
+      <input type="search" id="history-filter" autocomplete="off"></div>
     <div id="history-outcomes" aria-live="polite"></div>
     <div id="history-templates" hidden>{"".join(cards)}</div>
     </section>"""
@@ -319,20 +335,19 @@ class Dashboard:
       {link(radarr + "/activity/history", "Radarr history")}
     </nav>
   </div>
-  <section class="worker" data-live="worker" aria-label="Worker status">
-    <span class="worker-icon" aria-hidden="true">◷</span>
-    <div class="worker-message"><strong>{escape(status)}</strong><p>{movie_label} {next_title}</p></div>
-    <div class="worker-time"><span>Last checked</span><strong>{check_time}</strong><span id="rescanarr-stale" hidden>Update overdue</span></div>
-  </section>
-  <div class="overview" data-live="overview">
-    {current_panel}
-    <section class="surface queue">
+  <div class="overview">
+    <div class="dashboard-slot" data-live="progress">{current_panel}</div>
+    <section class="surface queue" data-live="live-work">
+      <div class="worker" aria-label="Worker status">
+        <div class="worker-message"><strong>{escape(status)}</strong><p>{movie_label} {next_title}</p></div>
+        <div class="worker-time"><span>Last checked</span><strong>{check_time}</strong><span id="rescanarr-stale" hidden>Update overdue</span></div>
+      </div>
       {queue_panel(queue, self.last_good_queue, sab)}
       <section class="post-processing">{post_processing_panel(post_processing)}</section>
     </section>
   </div>
   <div class="dashboard-slot" id="history-region">{history_controls(pass_rows, config.mode, current)}</div>
-  <div class="dashboard-slot" data-live="activity">{activity}</div>
+  {activity}
 </div>
 </main>
 <script>{SCRIPT}</script>

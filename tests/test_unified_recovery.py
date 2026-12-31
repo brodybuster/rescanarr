@@ -193,7 +193,9 @@ class RecoveryWorkerTests(unittest.TestCase):
             self.assertEqual(dashboard_downloads(scan.db)[0]["download_id"], "SAB_QUEUED")
         html = (self.config.report_dir / "progress.html").read_text()
         self.assertIn("4 removed from Radarr", html)
-        self.assertIn("Removed from Radarr · SAB_QUEUED", html)
+        self.assertIn("Recovery pass 1 · Removed from Radarr", html)
+        self.assertIn("api/v1/movies/6/attempts?mode=recovery&amp;pass_id=1", html)
+        self.assertNotIn("SAB_QUEUED", html)
 
         event = self.event("SAB_QUEUED", movie=6, event_id=4, kind="downloadFailed", message="Missing articles")
         self.radarr.download_history.return_value = [event]

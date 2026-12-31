@@ -59,12 +59,13 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
         self.assertIn("https://radarr.example/radarr/movie/2649", html)
         self.assertIn("https://radarr.example/radarr/activity/queue", html)
         self.assertIn("https://sab.example/sab", html)
-        self.assertIn("<h2>Rescanarr recent imports</h2>", html)
-        self.assertIn("<h2>Rescanarr last 10 searches</h2>", html)
+        self.assertIn("<h2>Activity</h2>", html)
+        self.assertIn('data-activity-tab="searches"', html)
+        self.assertIn('data-activity-tab="imports"', html)
         self.assertIn("Earlier &lt;movie&gt; (2026)", html)
         self.assertIn("https://radarr.example/radarr/movie/11", html)
         self.assertIn("No suitable upgrade", html)
-        self.assertIn("<h2>Rescanarr downloads</h2>", html)
+        self.assertIn('data-activity-tab="downloads"', html)
         self.assertNotIn("<h2>Needs Review</h2>", html)
         self.assertIn("No tracked downloads in upgrade or recovery.", html)
         self.assertIn("No verified upgrade imports recorded yet.", html)
@@ -102,7 +103,7 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                     VALUES (1,?,?,?,?,1800000000)
                 """, rows)
         dashboard.publish(config, None, "Searching")
-        card = dashboard.page.decode().split('<div class="overview" data-live="overview">', 1)[1].split('</section>', 1)[0]
+        card = dashboard.page.decode().split('<div class="dashboard-slot" data-live="progress">', 1)[1].split('</section>', 1)[0]
         self.assertIn('<section class="surface pass">', card)
         self.assertIn("<h2>Upgrade pass 1</h2>", card)
         self.assertIn('class="pass-status in_progress">In progress', card)
@@ -143,16 +144,16 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
             with self.subTest(execution=execution):
                 dashboard.publish(replace(self.config, mode="recovery", execution=execution), None, "Waiting")
                 html = dashboard.page.decode()
-                card = html.split('<div class="overview" data-live="overview">', 1)[1].split('</section>', 1)[0]
+                card = html.split('<div class="dashboard-slot" data-live="progress">', 1)[1].split('</section>', 1)[0]
                 self.assertIn('<section class="surface pass">', card)
                 self.assertIn("<h2>Recovery pass 2</h2>", card)
                 self.assertIn('class="pass-status in_progress">In progress', card)
                 self.assertIn('max="7" value="5"', card)
                 self.assertIn('class="pass-percentage">71.4%', card)
                 self.assertIn('<dt>Remaining</dt><dd class="">2</dd>', card)
-                self.assertIn('<dt>Verified imports</dt><dd class="positive">1</dd>', card)
-                self.assertIn('<dt>Outstanding downloads</dt><dd class="">1</dd>', card)
-                self.assertIn('<dt>Needs Review</dt><dd class="warning-text">2</dd>', card)
+                self.assertIn('data-report="verified_import" data-pass="recovery:2" aria-label="Verified imports, 1"', card)
+                self.assertIn('data-report="outstanding" data-pass="recovery:2" aria-label="Outstanding downloads, 1"', card)
+                self.assertIn('data-report="needs-review" data-pass="recovery:2" aria-label="Needs Review, 2"', card)
                 self.assertIn('<template id="history-pass-recovery:1"><section class="surface pass">', html)
                 self.assertNotIn('<template id="history-pass-recovery:2">', html)
                 self.assertIn("No recovery searches recorded yet.", html)
@@ -175,6 +176,7 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                       (1,10,'Migrated confirmed',2025,'searched','download_succeeded',3,'2027-01-15T08:00:00Z'),
                       (1,11,'Migrated unverified',2025,'searched','download_succeeded',1,'2027-01-15T08:00:00Z'),
                       (1,12,'Recovery outstanding',2025,'searched','Grab recorded before submission',2,'2027-01-15T08:00:00Z'),
+                      (1,15,'Migrated later import',2025,'searched','radarr_download_succeeded',3,'2027-01-15T09:00:00Z'),
                       (2,13,'Manual recovery import',2025,'searched','radarr_download_succeeded',NULL,NULL),
                       (2,14,'Recovery failure',2025,'searched','post_processing_failed',1,'2027-01-15T08:00:00Z');
                     INSERT INTO retry_events (pass_id,movie_id,recorded_at,state,detail,download_id) VALUES
@@ -208,23 +210,25 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 dashboard.publish(replace(self.config, mode=mode), None, "Waiting")
                 html = dashboard.page.decode()
-                searches = html.split("<h2>Rescanarr last 10 searches</h2>", 1)[1].split("</section>", 1)[0]
-                downloads = html.split("<h2>Rescanarr downloads</h2>", 1)[1].split("</section>", 1)[0]
-                imports = html.split("<h2>Rescanarr recent imports</h2>", 1)[1].split("</section>", 1)[0]
+                _, searches, downloads, imports = html.split('<div id="activity-')
                 self.assertIn("<h2>Pass reports</h2>", html)
                 self.assertNotIn("<h2>Needs Review</h2>", html)
                 self.assertIn("Upgrade outstanding", downloads)
                 self.assertIn("Recovery outstanding", downloads)
-                self.assertIn("Upgrade pass 1 · UP_FIXTURE", downloads)
-                self.assertIn("Recovery pass 1 · REC_OUTSTANDING", downloads)
-                self.assertNotIn("REC_FAILED", downloads)
+                self.assertIn("Upgrade pass 1", downloads)
+                self.assertIn("Recovery pass 1", downloads)
+                self.assertIn("api/v1/movies/12/attempts?mode=recovery&amp;pass_id=1", downloads)
+                self.assertNotIn("REC_OUTSTANDING", downloads)
                 if mode == "recovery":
                     self.assertIn("Saved recovery check", searches)
                     self.assertEqual(searches.count("Recovery failure"), 1)
-                    self.assertIn("search api failure", searches)
+                    self.assertIn("Search api failure", searches)
                     self.assertNotIn("Upgrade search", searches)
                     self.assertIn("Migrated confirmed", imports)
                     self.assertIn("Manual recovery import", imports)
+                    self.assertIn("Migrated later import", imports)
+                    self.assertIn("Later Radarr import", imports)
+                    self.assertNotIn("Migrated later import", searches)
                     self.assertNotIn("Migrated unverified", imports)
                     self.assertNotIn("Upgrade imported", imports)
                 else:
@@ -241,14 +245,15 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
         ))
         dashboard.publish(self.config, queue, "Waiting", post_processing=post_processing)
         html = dashboard.page.decode()
-        self.assertIn("Download queue is empty", html)
+        self.assertIn("<strong>0 jobs</strong>", html)
+        self.assertNotIn("Download queue is empty", html)
         self.assertIn("Post-processing", html)
         self.assertIn("Current &lt;movie&gt;", html)
         self.assertIn("Extracting", html)
         self.assertIn("Showing 1 of 4 jobs", html)
 
         dashboard.publish(self.config, queue, "Waiting", post_processing=PostProcessingSnapshot(1800000060, 0))
-        self.assertIn("Post-processing queue is empty", dashboard.page.decode())
+        self.assertIn('<span class="section-count">0 jobs</span>', dashboard.page.decode())
 
     def test_queue_filenames_are_rendered_in_full(self):
         dashboard = Dashboard()

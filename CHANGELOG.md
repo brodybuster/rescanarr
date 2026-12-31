@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.3 (2026-12-30)
+
+- Put live SABnzbd work alongside pass progress on wider screens. Link progress counts to pass reports and add a movie-title filter.
+- Show Searches, Downloads, and Imports in a compact Activity card with links to diagnostics. Show later Radarr imports under Imports without presenting them as new searches.
+
 ## 1.0.2 (2026-12-30)
 
 - Exclude movies confirmed removed from Radarr from current upgrade and recovery work and Needs Review. Keep the original pass totals, saved outcomes, and download tracking.

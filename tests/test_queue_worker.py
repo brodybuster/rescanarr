@@ -299,7 +299,7 @@ class WorkerTests(unittest.TestCase):
         self.client.grab.assert_called_once()
         report = (self.path / "progress.html").read_text()
         self.assertIn("&lt;Movie One&gt;", report)
-        self.assertIn("Radarr confirmed the import for this movie", report)
+        self.assertIn("Import confirmed", report)
 
     def test_other_movie_import_is_a_failure_even_after_an_ambiguous_response(self):
         self.tick()

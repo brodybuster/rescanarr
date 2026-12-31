@@ -1,6 +1,6 @@
 services:
   rescanarr:
-    image: "${RESCANARR_IMAGE:-ghcr.io/brodybuster/rescanarr:1.0.2}"
+    image: "${RESCANARR_IMAGE:-ghcr.io/brodybuster/rescanarr:1.0.3}"
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
