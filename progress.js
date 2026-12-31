@@ -14,8 +14,6 @@
     opened: new Set(Array.isArray(stored?.opened) ? stored.opened : []),
     activity: ["searches", "downloads", "imports"].includes(stored?.activity) ? stored.activity : "searches",
     expandedActivity: new Set(Array.isArray(stored?.expandedActivity) ? stored.expandedActivity : []),
-    filteredClosed: new Set(Array.isArray(stored?.filteredClosed) ? stored.filteredClosed : []),
-    titleFilter: typeof stored?.titleFilter === "string" ? stored.titleFilter : "",
     scroll: Number.isFinite(stored?.scroll) ? stored.scroll : 0
   };
   let restoring = true;
@@ -28,8 +26,7 @@
   function save() {
     try {
       sessionStorage.setItem(storageKey, JSON.stringify({
-        ...state, opened: [...state.opened], expandedActivity: [...state.expandedActivity],
-        filteredClosed: [...state.filteredClosed]
+        ...state, opened: [...state.opened], expandedActivity: [...state.expandedActivity]
       }));
     } catch (_) {
       // The dashboard still works when storage is unavailable.
@@ -74,14 +71,24 @@
     for (const obsolete of current.values()) obsolete.remove();
   }
 
-  const labels = {
-    download_failure: "Download failures", posting_failure: "NZB or indexer fetch failures",
-    no_eligible_release: "No eligible release", no_search_results: "No search results",
-    candidate_found: "Candidates found in search-only execution", search_error: "Search errors",
-    unresolved: "Unconfirmed submissions or imports", incorrect_movie_import: "Incorrect import destination",
-    removed: "Removed from Radarr", excluded: "Excluded", exhausted_candidates: "Eligible postings exhausted",
-    other_review: "Other recorded outcomes", outstanding: "Outstanding downloads",
-    verified_import: "Verified imports", native_retry: "Radarr native retry"
+  const reportGroups = {
+    download_failure: ["Download failures", "A download or post-processing attempt failed."],
+    posting_failure: ["NZB or indexer fetch failures", "The NZB could not be retrieved from the indexer."],
+    no_eligible_release: ["No eligible release", "No release met the recovery rules for this movie.",
+                          "No release qualified as an upgrade for this movie."],
+    no_search_results: ["No search results", "Radarr returned no releases for the movie."],
+    candidate_found: ["Candidates found in search-only execution", "A release matched during a search-only run."],
+    search_error: ["Search errors", "Rescanarr could not complete the search."],
+    unresolved: ["Unconfirmed submissions or imports", "The final download or import result could not be confirmed."],
+    incorrect_movie_import: ["Incorrect import destination", "Radarr imported a download into a different movie."],
+    removed: ["Removed from Radarr", "Movies removed from Radarr since this snapshot.",
+              "Kept in this pass’s history. No further searches."],
+    excluded: ["Excluded", "Movies skipped under the rules for this pass."],
+    exhausted_candidates: ["Eligible postings exhausted", "No further eligible posting was available to try."],
+    other_review: ["Other recorded outcomes", "Open a movie’s history to see its recorded outcome."],
+    outstanding: ["Outstanding downloads", "Submitted work still awaiting a download or import result."],
+    verified_import: ["Verified imports", "Radarr confirmed the import for the intended movie."],
+    native_retry: ["Radarr native retry", "Rescanarr is waiting for Radarr’s own retry to finish."]
   };
 
   function outcomeGroup(movies, filters, review) {
@@ -90,15 +97,20 @@
     const title = document.createElement("h3");
     title.textContent = review ? "Needs Review" : "Other outcomes";
     section.append(title);
-    for (const [category, label] of Object.entries(labels)) {
+    const mode = filters.get("mode");
+    for (const [category, [label, description, upgradeDescription = description]] of Object.entries(reportGroups)) {
       const group = movies.filter(movie => movie.needs_review === review && movie.category === category);
       if (!group.length) continue;
       const details = document.createElement("details");
-      details.dataset.key = `${filters.get("mode")}:${filters.get("pass_id")}:${section.dataset.key}:${category}`;
+      details.dataset.key = `${mode}:${filters.get("pass_id")}:${section.dataset.key}:${category}`;
       details.open = state.opened.has(details.dataset.key);
       const heading = document.createElement("summary");
       const caption = document.createElement("span");
       caption.textContent = label;
+      const explanation = document.createElement("span");
+      explanation.className = "report-description";
+      explanation.textContent = mode === "upgrade" ? upgradeDescription : description;
+      caption.append(explanation);
       const count = document.createElement("span");
       count.className = "report-count";
       count.textContent = new Intl.NumberFormat(document.documentElement.lang).format(group.length);
@@ -111,14 +123,14 @@
         item.dataset.key = String(movie.movie_id);
         const link = document.createElement("a");
         link.href = `api/v1/movies/${movie.movie_id}/attempts?${filters}`;
-        link.textContent = `${movie.title} · ${movie.attempts.length} attempt(s)`;
+        link.textContent = movie.title;
         item.append(link);
         if (movie.attempts.length) {
           const attempts = document.createElement("ul");
           for (const attempt of movie.attempts) {
             const row = document.createElement("li");
             row.dataset.key = String(attempt.id);
-            row.textContent = [attempt.title, attempt.state.replaceAll("_", " "), attempt.download_id]
+            row.textContent = [attempt.title, attempt.state.replaceAll("_", " ")]
               .filter(Boolean).join(" · ");
             attempts.append(row);
           }
@@ -132,7 +144,7 @@
       if (!review) return null;
       const empty = document.createElement("p");
       empty.className = "empty";
-      empty.textContent = state.titleFilter.trim() ? "No matching movies need review." : "No movies need review in this pass.";
+      empty.textContent = "No movies need review in this pass.";
       section.append(empty);
     }
     return section;
@@ -162,26 +174,15 @@
     return filters;
   }
 
-  function filterInput() {
-    return byId("history-filter");
-  }
-
   function renderOutcomes() {
     if (!loadedReport?.target.isConnected) return;
     const {target, filters, movies} = loadedReport;
-    const query = state.titleFilter.trim().toLocaleLowerCase();
-    const matches = query ? movies.filter(movie => movie.title.toLocaleLowerCase().includes(query)) : movies;
     const incoming = document.createDocumentFragment();
     for (const review of [true, false]) {
-      const group = outcomeGroup(matches, filters, review);
+      const group = outcomeGroup(movies, filters, review);
       if (group) incoming.append(group);
     }
-    withScrollAnchor(() => {
-      syncOutcomes(target, incoming);
-      for (const details of target.querySelectorAll("details[data-key]")) {
-        details.open = query ? !state.filteredClosed.has(details.dataset.key) : state.opened.has(details.dataset.key);
-      }
-    });
+    withScrollAnchor(() => syncOutcomes(target, incoming));
   }
 
   function showActivity() {
@@ -204,8 +205,6 @@
   async function jumpToReport(link) {
     const select = selector();
     if (!select) return;
-    state.titleFilter = "";
-    filterInput().value = "";
     state.pass = link.dataset.pass;
     const filters = showSummary();
     if (await loadOutcomes(filters, true)) {
@@ -260,7 +259,6 @@
     if (!currentSelect || !nextSelect) {
       const current = byId("history-region");
       if (!current.isEqualNode(nextHistory)) current.replaceWith(nextHistory);
-      if (filterInput()) filterInput().value = state.titleFilter;
       return;
     }
     if (currentSelect.innerHTML !== nextSelect.innerHTML) {
@@ -320,12 +318,6 @@
     showActivity();
     save();
   });
-  dashboard.addEventListener("input", event => {
-    if (event.target !== filterInput()) return;
-    state.titleFilter = event.target.value;
-    renderOutcomes();
-    save();
-  });
   dashboard.addEventListener("change", event => {
     if (event.target !== selector()) return;
     state.pass = selector().value;
@@ -334,10 +326,8 @@
   dashboard.addEventListener("toggle", event => {
     const details = event.target;
     if (details.nodeName !== "DETAILS" || !details.dataset.key || !details.isConnected) return;
-    const filtered = Boolean(state.titleFilter.trim());
-    const groups = filtered ? state.filteredClosed : state.opened;
-    if (details.open !== filtered) groups.add(details.dataset.key);
-    else groups.delete(details.dataset.key);
+    if (details.open) state.opened.add(details.dataset.key);
+    else state.opened.delete(details.dataset.key);
     save();
   }, true);
   window.addEventListener("scroll", () => {
@@ -353,7 +343,6 @@
     save();
   });
   showActivity();
-  if (filterInput()) filterInput().value = state.titleFilter;
   updateStaleStatus();
   loadOutcomes(showSummary(), true).finally(() => requestAnimationFrame(() => {
     scrollTo(0, state.scroll);

@@ -63,7 +63,7 @@ def dashboard_searches(db, mode):
         return db.execute("""
             SELECT s.movie_id,s.title,s.title_slug,s.year,s.searched_at AS recorded_at,s.result,
                 (SELECT d.pass_id FROM diagnostics d WHERE d.mode='upgrade' AND d.movie_id=s.movie_id
-                 AND d.searched_at=s.searched_at ORDER BY d.id DESC LIMIT 1) AS pass_id
+                 AND d.searched_at<=s.searched_at ORDER BY d.searched_at DESC,d.id DESC LIMIT 1) AS pass_id
             FROM recent_searches s ORDER BY s.searched_at DESC,s.movie_id DESC LIMIT 10
         """).fetchall()
     return db.execute("""
@@ -246,7 +246,7 @@ def dashboard_outcomes(db, mode, pass_id):
         raise LookupError
     attempts = defaultdict(list)
     for row in db.execute("""
-        SELECT movie_id,id,title,state,download_id FROM download_attempts
+        SELECT movie_id,id,title,state FROM download_attempts
         WHERE mode=? AND pass_id=? ORDER BY id
     """, (mode, pass_id)):
         attempt = dict(row)

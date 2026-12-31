@@ -19,6 +19,17 @@ SEARCH_ORDER = """
 RECENT_SEARCH_ORDER = "ORDER BY searched_at DESC, movie_id DESC LIMIT 10"
 
 
+def library_metrics(db, movies, checked_at):
+    installed = {movie["id"] for movie in movies if movie.get("hasFile") is True}
+    recovery = db.execute("SELECT max(id) FROM recovery_passes").fetchone()[0] if db is not None else None
+    outside = None
+    if recovery is not None:
+        snapshot = {row[0] for row in db.execute("SELECT id FROM recovery_movies WHERE pass_id=?", (recovery,))}
+        outside = len(installed - snapshot)
+    return dict(library_size=len(movies), library_checked_at=checked_at, file_count=len(installed),
+                recovery_pass_id=recovery, outside_snapshot=outside)
+
+
 class ScanState:
     def __init__(self, directory: Path, radarr_url: str, logger: logging.Logger):
         self.logger = logger
@@ -42,6 +53,12 @@ class ScanState:
                     library_size INTEGER,
                     library_checked_at INTEGER,
                     status TEXT NOT NULL DEFAULT 'Waiting for the first scan'
+                );
+                CREATE TABLE IF NOT EXISTS library_counts (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    file_count INTEGER NOT NULL,
+                    recovery_pass_id INTEGER,
+                    outside_snapshot INTEGER
                 );
                 CREATE TABLE IF NOT EXISTS passes (
                     id INTEGER PRIMARY KEY,
@@ -102,11 +119,12 @@ class ScanState:
         return next_at <= time.time()
 
     def library_size_check_due(self):
-        last_check = self.db.execute("SELECT library_checked_at FROM worker").fetchone()[0]
-        return last_check is None or last_check + PASS_RECHECK_SECONDS <= time.time()
-
-    def remember_library_size(self, size, checked_at):
-        self.db.execute("UPDATE worker SET library_size = ?, library_checked_at = ?", (size, checked_at))
+        last_check, needs_counts = self.db.execute("""
+            SELECT w.library_checked_at,
+                   c.id IS NULL OR c.recovery_pass_id IS NOT (SELECT max(id) FROM recovery_passes)
+            FROM worker w LEFT JOIN library_counts c USING (id)
+        """).fetchone()
+        return needs_counts or last_check is None or last_check + PASS_RECHECK_SECONDS <= time.time()
 
     def reconcile_library(self, movies, lookup_movie):
         present = {movie["id"] for movie in movies}
@@ -125,10 +143,17 @@ class ScanState:
         missing = {movie_id for _, _, movie_id in candidates if movie_id not in present}
         confirmed = {movie_id for movie_id in sorted(missing) if lookup_movie(movie_id) is None}
         now = int(time.time())
+        metrics = library_metrics(self.db, movies, now)
         with self.db:
             self.db.executemany("INSERT INTO library_removals VALUES (?,?,?,?)",
                                 ((*row, now) for row in candidates if row["movie_id"] in confirmed))
-            self.remember_library_size(len(movies), now)
+            self.db.execute("UPDATE worker SET library_size=:library_size,library_checked_at=:library_checked_at",
+                            metrics)
+            self.db.execute("""
+                INSERT INTO library_counts VALUES (1,:file_count,:recovery_pass_id,:outside_snapshot)
+                ON CONFLICT(id) DO UPDATE SET file_count=excluded.file_count,
+                    recovery_pass_id=excluded.recovery_pass_id,outside_snapshot=excluded.outside_snapshot
+            """, metrics)
 
     def active_pass_id(self):
         row = self.db.execute("""
@@ -273,8 +298,11 @@ class ScanState:
         return attempt
 
     def report_data(self):
-        worker = self.db.execute("SELECT status, library_size FROM worker").fetchone()
-        return dict(status=worker["status"], library_size=worker["library_size"], next_movie=self.next_movie())
+        library = dict(self.db.execute("""
+            SELECT w.status,w.library_size,w.library_checked_at,c.file_count,c.recovery_pass_id,c.outside_snapshot
+            FROM worker w LEFT JOIN library_counts c USING (id)
+        """).fetchone())
+        return dict(status=library.pop("status"), library=library, next_movie=self.next_movie())
 
     def remember_title_slug(self, movie):
         if movie and (slug := movie.get("titleSlug")):

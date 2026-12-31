@@ -15,7 +15,7 @@ import requests
 
 from logging_setup import setup_application_logger
 from progress_report import DASHBOARD, PostProcessingSnapshot, QueueJob, QueueSnapshot
-from scan_state import PASS_RECHECK_SECONDS, SEARCH_ORDER, ScanState
+from scan_state import PASS_RECHECK_SECONDS, SEARCH_ORDER, ScanState, library_metrics
 from library_state import api_error, blocked, clean, diagnostic, state_lock, tried
 from release_policy import empty_outcome, evaluate, search_report
 import downloads
@@ -666,15 +666,16 @@ def preview_library(config, client, logger):
     now = time.time()
     scope = (config.mode, config.radarr_url, config.ignore_tag_name, config.minimum_age_days, config.search_cooldown_days)
     previous = preview_cache if preview_cache and preview_cache[0] == scope else None
-    if previous and previous[1] > now:
-        return previous[2]
+    if previous and previous[1] + PASS_RECHECK_SECONDS > now:
+        return previous[1:]
     try:
-        movies = (ordered_library(config, client) if config.mode == "upgrade" else client.movies())
+        movies = client.movies()
+        ordered = ordered_library(config, client, movies) if config.mode == "upgrade" else None
     except API_ERRORS as error:
         logger.warning("[PREVIEW] Library refresh will retry (%s)", type(error).__name__)
-        return previous[2] if previous else None
-    preview_cache = (scope, now + PASS_RECHECK_SECONDS, movies)
-    return movies
+        return previous[1:] if previous else (None, None, None)
+    preview_cache = (scope, int(now), movies, ordered)
+    return preview_cache[1:]
 
 
 def refresh_library(scan, client):
@@ -693,27 +694,28 @@ def run_once(config: AppConfig, logger: logging.Logger) -> None:
     sab = Sabnzbd(config.sabnzbd_url, config.sabnzbd_api_key_file, config.sabnzbd_api_key)
     if config.execution == "preview":
         reason = sab.poll()
-        movies = preview_library(config, client, logger)
-        library_size = len(movies) if movies is not None else None
-        if config.mode == "recovery":
-            with open_report(config.state_dir, config.radarr_url) as db:
+        checked_at, movies, ordered = preview_library(config, client, logger)
+        with open_report(config.state_dir, config.radarr_url) as db:
+            library = library_metrics(db, movies, checked_at) if movies is not None else None
+            if config.mode == "recovery":
                 snapshot = recovery_worker.latest_pass(db) if db else None
                 item = (recovery_worker.next_movie(db, snapshot["id"])
                         if snapshot and snapshot["completed_at"] is None else None)
+            else:
+                item = db.execute("SELECT movie_id,title,title_slug FROM movies " + SEARCH_ORDER).fetchone() if db else None
+        if config.mode == "recovery":
             publish_progress(config, sab, status=reason or (
                 "Would search the next recovery movie" if item else
                 "Recovery snapshot has no ready work" if snapshot else "Initialize or migrate a recovery snapshot"),
-                library_size=library_size, next_movie=dict(title=item["title"], title_slug=None) if item else None)
+                library=library, next_movie=dict(title=item["title"], title_slug=None) if item else None)
             return
-        with open_report(config.state_dir, config.radarr_url) as db:
-            item = db.execute("SELECT movie_id,title,title_slug FROM movies " + SEARCH_ORDER).fetchone() if db else None
-        if item is None and movies is not None and not reason:
-            item = next(((movie_id, title, slug) for movie_id, title, reason, slug in movies
+        if item is None and ordered is not None and not reason:
+            item = next(((movie_id, title, slug) for movie_id, title, reason, slug in ordered
                          if reason is None), None)
         publish_progress(config, sab, status=reason or ("Would search the next movie" if item else
                          "Radarr library unavailable" if movies is None else "No eligible movie"),
                          next_movie=dict(title=item[1], title_slug=item[2]) if item else None,
-                         library_size=library_size)
+                         library=library)
         return
 
     try:

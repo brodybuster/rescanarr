@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.7 (2026-12-31)
+
+- Align Activity dates and status badges on narrow portrait screens. Open diagnostics from movie titles in Activity and Pass reports, and keep download IDs and attempt counts in the diagnostic record.
+- Match the heights of the progress and SABnzbd cards on desktop. Show the live Radarr movie and file-bearing movie counts, the last successful check, and the number of installed movies outside the dated recovery snapshot.
+- Explain what each Pass reports outcome count includes and remove the title filter.
+
 ## 1.0.6 (2026-12-30)
 
 - Refresh Pass reports using compact outcomes and attempt summaries. Full candidate evidence remains available in diagnostics.

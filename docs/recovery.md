@@ -1,6 +1,6 @@
 # Recovery operation
 
-A recovery pass uses the installed-file library snapshot created by `recovery init`. New movies remain outside that pass. The same pass resumes after a restart and after switching from upgrade back to recovery. The console and dashboard show when search work is exhausted, some downloads remain outstanding, or the pass is complete. Late import checks continue through subsequent passes and while running either operating mode with active or search-only execution.
+A recovery pass uses the installed-file library snapshot created by `recovery init`. The dashboard labels the pass total with its snapshot date. New movies remain outside that pass, so the original total can differ from the current Radarr library. The header reports the current number of Radarr movies and how many have files, as of the most recent successful library check. The current recovery card counts movies that have files at that check and whose Radarr IDs are outside its snapshot. That count can include movies that were in Radarr without a file when the snapshot was created. The same pass resumes after a restart and after switching from upgrade back to recovery. The console and dashboard show when search work is exhausted, some downloads remain outstanding, or the pass is complete. Late import checks continue through subsequent passes and while running either operating mode with active or search-only execution.
 
 ## Library removals
 

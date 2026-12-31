@@ -39,6 +39,7 @@
   #rescanarr-progress .page-heading { display: flex; align-items: end; justify-content: space-between; gap: 14px; flex-wrap: wrap; padding: 1px 0 6px; }
   #rescanarr-progress h1 { font-size: clamp(28px, 4.6vw, 43px); letter-spacing: -.055em; line-height: 1.07; font-weight: 710; }
   #rescanarr-progress .page-heading p { margin-top: 5px; color: var(--rp-dim); }
+  #rescanarr-progress .page-heading .library-checked { margin-top: 2px; font-size: 12px; }
   #rescanarr-progress nav { display: flex; flex-wrap: wrap; gap: 6px 8px; }
   #rescanarr-progress nav a { background: var(--rp-surface); border: 1px solid var(--rp-line); border-radius: 7px; padding: 6px 9px; font-size: 12px; font-weight: 620; }
   #rescanarr-progress .worker { display: grid; gap: 4px; padding: 8px 10px; margin-bottom: 12px; background: var(--rp-amber-bg); border: 1px solid var(--rp-amber-line); color: var(--rp-amber); border-radius: 11px; }
@@ -47,7 +48,7 @@
   #rescanarr-progress .worker-time { display: flex; flex-wrap: wrap; gap: 0 4px; font-size: 11px; }
   #rescanarr-progress .overview { display: grid; grid-template-columns: minmax(0,1fr); align-items: start; gap: 14px; }
   @media (min-width: 900px) {
-    #rescanarr-progress .overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #rescanarr-progress .overview { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: stretch; }
   }
   #rescanarr-progress .pass-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; }
   #rescanarr-progress .pass-summary .empty { margin: 0; }
@@ -63,7 +64,8 @@
   #rescanarr-progress .pass-value strong { font-size: clamp(29px,5vw,38px); font-weight: 710; line-height: 1.05; letter-spacing: -.055em; }
   #rescanarr-progress .pass-value span { color: var(--rp-dim); font-size: 13px; }
   #rescanarr-progress .pass-percentage { font-size: 15px; }
-  #rescanarr-progress .pass-progress progress { grid-column: 1 / -1; }
+  #rescanarr-progress .pass-progress :is(progress,.pass-snapshot) { grid-column: 1 / -1; }
+  #rescanarr-progress .pass-snapshot { color: var(--rp-dim); font-size: 12px; }
   #rescanarr-progress progress { appearance: none; flex: 1; min-width: 0; width: 100%; border: 0; height: 7px; border-radius: 8px; background: var(--rp-track); color: var(--rp-green); overflow: hidden; }
   #rescanarr-progress progress::-webkit-progress-bar { background: var(--rp-track); border-radius: 8px; }
   #rescanarr-progress progress::-webkit-progress-value { background: var(--rp-green); border-radius: 8px; }
@@ -98,10 +100,9 @@
   #rescanarr-progress :is(.activity-tabs button,.show-activity) { font: inherit; font-size: 12px; color: var(--rp-dim); font-weight: 650; cursor: pointer; background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 5px 9px; }
   #rescanarr-progress .activity-tabs button[aria-pressed="true"] { color: var(--rp-ink); background: var(--rp-surface); border-color: var(--rp-line); }
   #rescanarr-progress .activity .show-activity { margin-top: 5px; color: var(--rp-green); border-color: var(--rp-line); }
-  #rescanarr-progress .outcome-status a { font-size: 12px; color: var(--rp-green); }
   #rescanarr-progress .outcome-list { margin-top: 8px; }
   #rescanarr-progress .outcome-list li { padding: 8px 0; min-height: 49px; }
-  #rescanarr-progress .outcome-list a { color: var(--rp-ink); font-weight: 670; font-size: 13px; }
+  #rescanarr-progress .outcome-list a { font: inherit; }
   #rescanarr-progress .outcome-list a span { color: var(--rp-green); }
   #rescanarr-progress .outcome-list :is(p,time) { font-size: 12px; color: var(--rp-dim); }
   #rescanarr-progress .outcome-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 10px; }
@@ -118,7 +119,7 @@
     #rescanarr-progress .outcome-list li { align-items: flex-start; }
   }
   @media (max-width: 580px) and (orientation: portrait) {
-    #rescanarr-progress .outcome-status { flex-basis: 100%; }
+    #rescanarr-progress :is(.outcome-status,.outcome-status time) { flex-basis: 100%; }
   }
   @media (pointer: coarse) {
     #rescanarr-progress nav a { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; }
@@ -143,18 +144,17 @@ body { margin: 0; background: light-dark(#edf0eb,#141915); color-scheme: light d
 #history-card { margin-top: 11px; }
 #history-outcomes { margin-top: 9px; color: var(--rp-dim); }
 #history-outcomes details { border-top: 1px solid var(--rp-line); }
-#history-outcomes summary { display: flex; align-items: center; gap: 8px; padding: 8px 0; color: var(--rp-ink); font-weight: 650; cursor: pointer; }
+#history-outcomes summary { display: flex; align-items: flex-start; gap: 8px; padding: 8px 0; color: var(--rp-ink); font-weight: 650; cursor: pointer; }
 #history-outcomes summary::-webkit-details-marker { display: none; }
 #history-outcomes summary::before { content: "›"; flex: none; width: 10px; color: var(--rp-dim); }
 #history-outcomes details[open] > summary::before { transform: rotate(90deg); }
-#history-outcomes .report-count { margin-left: auto; background: var(--rp-track); color: var(--rp-dim); border-radius: 12px; padding: 1px 7px; font-size: 12px; }
+#history-outcomes .report-description { display: block; color: var(--rp-dim); font-size: 12px; font-weight: 400; }
+#history-outcomes .report-count { flex: none; margin-left: auto; background: var(--rp-track); color: var(--rp-dim); border-radius: 12px; padding: 1px 7px; font-size: 12px; }
 #history-outcomes [data-key="needs-review"] .report-count { background: var(--rp-amber-bg); color: var(--rp-amber); }
-#rescanarr-progress .history-filter { margin-top: 12px; display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; font-size: 12px; color: var(--rp-dim); }
-#rescanarr-progress :is(#history-filter,#history-pass) { padding: 5px 8px; color: var(--rp-ink); background: var(--rp-surface); border: 1px solid var(--rp-line); border-radius: 6px; font: inherit; max-width: 100%; }
+#rescanarr-progress #history-pass { padding: 5px 8px; color: var(--rp-ink); background: var(--rp-surface); border: 1px solid var(--rp-line); border-radius: 6px; font: inherit; max-width: 100%; }
 #history-outcomes :is(h3,summary) { scroll-margin: 12px; }
 #history-outcomes ul { padding-left: 19px; }
 #history-outcomes li { margin-block: 4px; overflow-wrap: anywhere; }
-#history-outcomes a { font-weight: 630; }
 
 #history-outcomes h3 { margin: 9px 0 3px; color: var(--rp-ink); font-size: 14px; }
 #history-outcomes section + section { margin-top: 11px; }

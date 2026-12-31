@@ -108,6 +108,7 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
         self.assertIn("<h2>Upgrade pass 1</h2>", card)
         self.assertIn('class="pass-status in_progress">In progress', card)
         self.assertIn("of 100 eligible movies processed", card)
+        self.assertNotIn("Total as of", card)
         self.assertIn('max="100" value="20"', card)
         self.assertIn('class="pass-percentage">20.0%', card)
         self.assertIn("1 excluded or skipped", card)
@@ -149,6 +150,7 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                 self.assertIn("<h2>Recovery pass 2</h2>", card)
                 self.assertIn('class="pass-status in_progress">In progress', card)
                 self.assertIn('max="7" value="5"', card)
+                self.assertIn('Total as of <time datetime="2026-12-29T21:30:00Z">', card)
                 self.assertIn('class="pass-percentage">71.4%', card)
                 self.assertIn('<dt>Remaining</dt><dd class="">2</dd>', card)
                 self.assertIn('data-report="verified_import" data-pass="recovery:2" aria-label="Verified imports, 1"', card)
@@ -162,6 +164,7 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                     self.assertIn(f'href="api/v1/{href}">{label}</a>', html)
                 self.assertIn('<template id="history-pass-recovery:1"><section class="surface pass">', html)
                 self.assertNotIn('<template id="history-pass-recovery:2">', html)
+                self.assertIn('Total as of <time datetime="2026-12-28T21:30:00Z">', html)
                 self.assertIn("No recovery searches recorded yet.", html)
                 self.assertIn("No verified recovery imports recorded yet.", html)
 
@@ -188,6 +191,7 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                     INSERT INTO retry_events (pass_id,movie_id,recorded_at,state,detail,download_id) VALUES
                       (2,13,1800000140,'searched','radarr_download_succeeded','MANUAL_FIXTURE');
                     INSERT INTO diagnostics (mode,pass_id,movie_id,execution,searched_at,outcome,data) VALUES
+                      ('upgrade',1,1,'active',1800000299,'candidate_selected','{}'),
                       ('recovery',2,14,'active',1800000300,'candidate_selected','{}'),
                       ('recovery',2,14,'active',1800000301,'search_api_failure','{}');
                     INSERT INTO download_attempts
@@ -205,6 +209,8 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                        'Unpack failed',1800000120,'REC_FAILED',NULL);
                 """)
             scan.record_recent_search({"id": 1, "title": "Upgrade search"}, "Suitable release found")
+            with scan.db:
+                scan.db.execute("UPDATE recent_searches SET searched_at=1800000300")
             for mode, failed_id in (("upgrade", 3), ("recovery", 14)):
                 result = json_report(scan.db, mode)
                 review_ids = [movie["movie_id"] for entry in result["passes"]
@@ -214,7 +220,7 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                     with self.subTest(mode=mode, pass_id=entry["pass_id"]):
                         expected = [dict(movie_id=movie["movie_id"], title=movie["title"],
                                          category=movie["category"], needs_review=movie["needs_review"],
-                                         attempts=[{key: attempt[key] for key in ("id", "title", "state", "download_id")}
+                                         attempts=[{key: attempt[key] for key in ("id", "title", "state")}
                                                    for attempt in movie["attempts"]])
                                     for movie in entry["movies"] if movie["category"] != "search_pending"]
                         self.assertEqual(dashboard_outcomes(scan.db, mode, entry["pass_id"]), {"movies": expected})
@@ -231,7 +237,11 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                 self.assertIn("Recovery outstanding", downloads)
                 self.assertIn("Upgrade pass 1", downloads)
                 self.assertIn("Recovery pass 1", downloads)
-                self.assertIn("api/v1/movies/12/attempts?mode=recovery&amp;pass_id=1", downloads)
+                self.assertIn('href="api/v1/movies/12/attempts?mode=recovery&amp;pass_id=1">Recovery outstanding (2025)</a>',
+                              downloads)
+                self.assertNotIn(">Details", downloads)
+                self.assertNotIn(">Details", imports)
+                self.assertNotIn(">Details", searches)
                 self.assertNotIn("REC_OUTSTANDING", downloads)
                 if mode == "recovery":
                     self.assertIn("Saved recovery check", searches)
@@ -246,7 +256,8 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                     self.assertNotIn("Migrated unverified", imports)
                     self.assertNotIn("Upgrade imported", imports)
                 else:
-                    self.assertIn("Upgrade search", searches)
+                    self.assertIn('href="api/v1/movies/1/attempts?mode=upgrade&amp;pass_id=1">Upgrade search</a>',
+                                  searches)
                     self.assertNotIn("Saved recovery check", searches)
                     self.assertIn("Upgrade imported", imports)
                     self.assertNotIn("Migrated confirmed", imports)

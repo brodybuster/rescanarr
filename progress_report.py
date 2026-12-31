@@ -70,15 +70,17 @@ def activity_panel(key, rows, radarr_url, empty_message):
     items = []
     for index, row in enumerate(rows):
         title = f'{row["title"]} ({row["year"]})' if row.get("year") else row["title"]
-        title_link = movie_link(row, radarr_url, title)
+        if href := row.get("report_url"):
+            title_link = f'<a href="{escape(href, quote=True)}">{escape(title)}</a>'
+        else:
+            title_link = movie_link(row, radarr_url, title)
         detail = f'<p>{escape(row["detail"])}</p>' if row.get("detail") else ""
         badge = (f'<span class="outcome-tag {row["tone"]}">{escape(row["label"])}</span>'
                  if row.get("label") else "")
         when = (f'<time>{timestamp(row["recorded_at"])}</time>' if row["recorded_at"] is not None else "")
-        evidence = (link(href, "Details") if (href := row.get("report_url")) else "")
         visibility = ' data-extra hidden' if index >= 5 else ''
         items.append(f'<li{visibility}><div><strong>{title_link}</strong>{detail}</div>'
-                     f'<div class="outcome-status">{badge}{when}{evidence}</div></li>')
+                     f'<div class="outcome-status">{badge}{when}</div></li>')
     body = ('<ul class="outcome-list">' + "".join(items) + '</ul>' if items else
             f'<p class="empty">{escape(empty_message)}</p>')
     if len(items) > 5:
@@ -192,7 +194,7 @@ def post_processing_panel(snapshot):
     return f'{header}{jobs}<div class="queue-note">{sample}Checked {checked}</div>'
 
 
-def pass_card(entry):
+def pass_card(entry, outside_snapshot=None):
     mode = entry["mode"]
     pass_key = f'{mode}:{entry["pass_id"]}'
     excluded = entry["states"].get("skipped", 0) if mode == "upgrade" else 0
@@ -228,6 +230,15 @@ def pass_card(entry):
                      f'aria-label="{label}, {value}">{value}</a>')
         counts.append(f'<div><dt>{label}</dt><dd class="{tone}">{value}</dd></div>')
     scope = "eligible movies" if mode == "upgrade" else "movies"
+    snapshot_note = ""
+    if mode == "recovery":
+        snapshot = entry["snapshotted_at"]
+        snapshot_date = datetime.fromisoformat(snapshot).astimezone().strftime("%b %d, %Y")
+        comparison = ""
+        if outside_snapshot is not None:
+            comparison = f" · {outside_snapshot:,} with files outside this snapshot"
+        snapshot_note = (f'<p class="pass-snapshot">Total as of '
+                         f'<time datetime="{escape(snapshot, quote=True)}">{snapshot_date}</time>{comparison}</p>')
     return f"""<section class="surface pass">
       <div class="pass-heading">
         <h2>{mode.title()} pass {entry["pass_id"]}</h2>
@@ -237,6 +248,7 @@ def pass_card(entry):
         <div class="pass-value"><strong>{processed:,}</strong><span>of {total:,} {scope} processed</span></div>
         <strong class="pass-percentage">{percent:.1f}%</strong>
         <progress aria-label="{scope.capitalize()} processed" max="{max(total, 1)}" value="{processed}"></progress>
+        {snapshot_note}
       </div>
       <dl class="pass-counts">{"".join(counts)}</dl>
       {note}
@@ -277,8 +289,6 @@ def history_controls(passes, mode, current):
       <a id="history-summary" href="api/v1/passes?{filters}">Summary</a>
     </div>
     <div id="history-card" hidden></div>
-    <div class="history-filter"><label for="history-filter">Filter by title</label>
-      <input type="search" id="history-filter" autocomplete="off"></div>
     <div id="history-outcomes" aria-live="polite"></div>
     <div id="history-templates" hidden>{"".join(cards)}</div>
     </section>"""
@@ -289,6 +299,17 @@ SCRIPT = Path(__file__).with_name("progress.js").read_text(encoding="utf-8")
 WAITING_PAGE = b"<!doctype html><title>Rescanarr progress</title><p>Waiting for the first worker update.</p>"
 
 
+def library_header(library):
+    if not library or library["library_size"] is None:
+        return ""
+    installed = library["file_count"]
+    with_files = f" · <strong>{installed:,}</strong> with files" if installed is not None else ""
+    checked = library["library_checked_at"]
+    checked_note = (f'<p class="library-checked">Checked <time datetime="{datetime.fromtimestamp(checked).astimezone().isoformat()}">{timestamp(checked)}</time></p>'
+                    if checked is not None else "")
+    return f'<p>Radarr library · <strong>{library["library_size"]:,}</strong> movies{with_files}</p>{checked_note}'
+
+
 class Dashboard:
     def __init__(self):
         self.page = None
@@ -296,7 +317,7 @@ class Dashboard:
         self.queue_url = None
         self.config = None
 
-    def publish(self, config, queue, status, next_movie=None, post_processing=None, library_size=None):
+    def publish(self, config, queue, status, next_movie=None, post_processing=None, library=None):
         self.config = config
         if not isinstance(queue, QueueSnapshot):
             queue = None
@@ -315,8 +336,10 @@ class Dashboard:
             pass_rows = reporting.summaries(db)
             activity = activity_panels(db, config.mode, radarr, report_secrets(config))
         current = next((entry for entry in pass_rows if entry["mode"] == config.mode), None)
-        current_panel = pass_card(current) if current else empty_pass(config.mode, preview)
-        library = f'<p>Radarr library · <strong>{library_size:,}</strong> movies</p>' if library_size is not None else ""
+        outside_snapshot = (library["outside_snapshot"] if library and current and config.mode == "recovery"
+                            and library["recovery_pass_id"] == current["pass_id"] else None)
+        current_panel = pass_card(current, outside_snapshot) if current else empty_pass(config.mode, preview)
+        library_status = library_header(library)
         if queue:
             check_time = f'<time data-checked="{queue.checked_at}">{timestamp(queue.checked_at)}</time>'
         else:
@@ -334,7 +357,7 @@ class Dashboard:
 <header class="topbar"><div class="brand"><span class="brand-icon" aria-hidden="true">↻</span>Rescanarr</div><span class="sample" data-live="mode">{mode}</span></header>
 <div class="content">
   <div class="page-heading" data-live="page-heading">
-    <div><h1>Library progress</h1>{library}</div>
+    <div><h1>Library progress</h1>{library_status}</div>
     <nav aria-label="Radarr shortcuts">
       {link(radarr + "/activity/queue", "Radarr queue")}
       {link(radarr + "/activity/history", "Radarr history")}

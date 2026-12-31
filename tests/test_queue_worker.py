@@ -226,13 +226,16 @@ class WorkerTests(unittest.TestCase):
 
     def test_preview_refreshes_library_size_without_a_database(self):
         self.sab.wait_reason.return_value = "Busy"
+        self.movies[1]["hasFile"] = True
         self.tick(execution="preview")
-        self.assertIn("Radarr library · <strong>2</strong> movies", app.DASHBOARD.page.decode())
-        self.movies[3] = movie(3, tags=[5])
+        self.assertIn("Radarr library · <strong>2</strong> movies · <strong>1</strong> with files",
+                      app.DASHBOARD.page.decode())
+        self.movies[3] = movie(3, tags=[5], hasFile=True)
         self.tick(3599, execution="preview")
         self.client.movies.assert_called_once()
         self.tick(1, execution="preview")
-        self.assertIn("Radarr library · <strong>3</strong> movies", app.DASHBOARD.page.decode())
+        self.assertIn("Radarr library · <strong>3</strong> movies · <strong>2</strong> with files",
+                      app.DASHBOARD.page.decode())
         self.client.releases.assert_not_called()
         self.assertEqual(list(self.path.iterdir()), [])
 

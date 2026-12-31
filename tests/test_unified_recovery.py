@@ -138,6 +138,30 @@ class RecoveryWorkerTests(unittest.TestCase):
         self.assertEqual(database.read_bytes(), before)
         self.radarr.releases.assert_not_called()
 
+    def test_live_inventory_and_snapshot_scope_use_the_last_successful_library_check(self):
+        self.sab.poll.return_value = "SABnzbd downloads are paused"
+        self.radarr.movies.return_value = [self.movie, dict(self.movie, id=4), dict(self.movie, id=5, hasFile=False)]
+        self.tick()
+        self.initialize()
+        self.tick(60)
+        with self.database() as scan:
+            expected = dict(library_size=3, file_count=2, library_checked_at=1_800_000_060,
+                            recovery_pass_id=1, outside_snapshot=1)
+            self.assertEqual(scan.report_data()["library"], expected)
+            self.assertEqual(recovery_status(scan.db, 1)["total"], 1)
+        dashboard = (self.config.report_dir / "progress.html").read_text()
+        self.assertIn("Radarr library · <strong>3</strong> movies · <strong>2</strong> with files", dashboard)
+        self.assertIn("1 with files outside this snapshot", dashboard)
+        self.assertIn('class="library-checked"', dashboard)
+        self.assertNotIn("Filter by title", dashboard)
+        self.radarr.movies.side_effect = requests.Timeout
+        self.tick(PASS_RECHECK_SECONDS, mode="upgrade")
+        dashboard = (self.config.report_dir / "progress.html").read_text()
+        self.assertIn("Radarr library · <strong>3</strong> movies · <strong>2</strong> with files", dashboard)
+        self.assertNotIn("with files outside this snapshot", dashboard)
+        with self.database() as scan:
+            self.assertEqual(scan.report_data()["library"], expected)
+
     def test_library_removal_preserves_history_and_reconciles_submitted_downloads(self):
         with self.database() as scan, scan.db:
             initialize(scan.db, [dict(self.movie, id=movie_id) for movie_id in (3, 4, 5, 6)])
@@ -163,6 +187,7 @@ class RecoveryWorkerTests(unittest.TestCase):
                     ('recovery',1,3,6,'queued','Pending release','Fixture',1799999910,0,
                      'queued','Radarr confirmed the grab','SAB_QUEUED',1799999990,NULL);
                 UPDATE worker SET library_checked_at=1800000000;
+                INSERT INTO library_counts VALUES (1,4,1,0);
             """)
         self.radarr.movies.return_value = []
         self.radarr.movie.return_value = None

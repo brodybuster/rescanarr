@@ -165,6 +165,9 @@ def smoke():
         docker("restart", worker)
         page = wait_until(lambda: lookup("http://127.0.0.1:9898/"), lambda page: "Recovery pass complete" in page)
         assert all(label in page for label in ("Full history", "Failed history", "Summary"))
+        assert "Radarr library · <strong>1</strong> movies · <strong>1</strong> with files" in page
+        assert "Total as of" in page and "0 with files outside this snapshot" in page
+        assert "Filter by title" not in page
         compact = json.loads(lookup("http://127.0.0.1:9898/api/v1/dashboard/outcomes?mode=recovery&pass_id=1"))
         assert [(item["movie_id"], item["category"]) for item in compact["movies"]] == [(1, "verified_import")]
         assert "searches" not in compact["movies"][0]
