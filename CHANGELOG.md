@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.4 (2026-12-30)
+
+- Give pass progress and the SABnzbd queue equal width on desktop. Place the last-checked time beneath the worker status and keep the cards stacked on smaller screens.
+
 ## 1.0.3 (2026-12-30)
 
 - Put live SABnzbd work alongside pass progress on wider screens. Link progress counts to pass reports and add a movie-title filter.

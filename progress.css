@@ -41,14 +41,13 @@
   #rescanarr-progress .page-heading p { margin-top: 5px; color: var(--rp-dim); }
   #rescanarr-progress nav { display: flex; flex-wrap: wrap; gap: 6px 8px; }
   #rescanarr-progress nav a { background: var(--rp-surface); border: 1px solid var(--rp-line); border-radius: 7px; padding: 6px 9px; font-size: 12px; font-weight: 620; }
-  #rescanarr-progress .worker { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 8px 10px; margin-bottom: 12px; background: var(--rp-amber-bg); border: 1px solid var(--rp-amber-line); color: var(--rp-amber); border-radius: 11px; }
-  #rescanarr-progress .worker-message { flex: 1; min-width: 0; }
+  #rescanarr-progress .worker { display: grid; gap: 4px; padding: 8px 10px; margin-bottom: 12px; background: var(--rp-amber-bg); border: 1px solid var(--rp-amber-line); color: var(--rp-amber); border-radius: 11px; }
   #rescanarr-progress .worker p { font-size: 12px; margin-top: 2px; }
   #rescanarr-progress .worker a { color: inherit; font-weight: 650; text-decoration: underline; text-underline-offset: 2px; }
   #rescanarr-progress .worker-time { display: flex; flex-wrap: wrap; gap: 0 4px; font-size: 11px; }
   #rescanarr-progress .overview { display: grid; grid-template-columns: minmax(0,1fr); align-items: start; gap: 14px; }
   @media (min-width: 900px) {
-    #rescanarr-progress .overview { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+    #rescanarr-progress .overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   #rescanarr-progress .pass-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; }
   #rescanarr-progress .pass-summary .empty { margin: 0; }
@@ -116,8 +115,6 @@
   @media (max-width: 580px) {
     #rescanarr-progress .job-progress { flex-wrap: wrap; }
     #rescanarr-progress .topbar { padding-left: 15px; }
-    #rescanarr-progress .worker { gap: 5px; }
-    #rescanarr-progress .worker-message { flex-basis: 100%; }
     #rescanarr-progress .outcome-list li { align-items: flex-start; }
   }
   @media (pointer: coarse) {
