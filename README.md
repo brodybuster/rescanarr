@@ -48,7 +48,7 @@ Every setting can be supplied in `.env` or as a literal value in the Compose fil
 | `RESCANARR_REQUEST_TIMEOUT` | `60` seconds for Radarr requests. |
 | `RESCANARR_WEB_PORT` | `9898` inside the container. Zero disables the dashboard listener. |
 | `RESCANARR_PORT_BINDING` | `9898:9898` on the host. When you choose a different nonzero listener port, set the binding’s target port to match. |
-| `RESCANARR_IMAGE` | `ghcr.io/brodybuster/rescanarr:1.0.4`. To use a local build, run `docker build -t rescanarr:1.0.4-local .` and set that tag here. |
+| `RESCANARR_IMAGE` | `ghcr.io/brodybuster/rescanarr:1.0.5`. To use a local build, run `docker build -t rescanarr:1.0.5-local .` and set that tag here. |
 | `RESCANARR_APPDATA` | `./appdata` on the host, mounted at `/config`. |
 | `MEDIA_NETWORK` | Required. The existing Docker network shared with your API services. |
 | `PUID`, `PGID`, `TZ` | Container user ID, group ID, and time zone. Defaults are `1000`, `1000`, and `UTC`. |

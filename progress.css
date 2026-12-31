@@ -117,6 +117,9 @@
     #rescanarr-progress .topbar { padding-left: 15px; }
     #rescanarr-progress .outcome-list li { align-items: flex-start; }
   }
+  @media (max-width: 580px) and (orientation: portrait) {
+    #rescanarr-progress .outcome-status { flex-basis: 100%; }
+  }
   @media (pointer: coarse) {
     #rescanarr-progress nav a { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; }
   }
