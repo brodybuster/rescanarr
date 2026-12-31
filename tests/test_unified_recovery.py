@@ -514,10 +514,14 @@ class RecoveryWorkerTests(unittest.TestCase):
 
     def test_api_routes_filter_redact_and_have_no_mutation(self):
         self.initialize()
-        self.radarr.releases.return_value = [release("https://fixture.test/?apikey=fixture-secret",
-                                                   approved=False, rejected=True,
-                                                   rejections=["Blocklisted; token=private"])]
+        self.radarr.releases.return_value = [
+            release(f"Candidate {index} https://fixture.test/?apikey=fixture-secret",
+                    approved=False, rejected=True, rejections=["Blocklisted; token=private"])
+            for index in range(400)
+        ]
         self.tick(execution="search-only")
+        with self.database() as scan, scan.db:
+            scan.db.execute("UPDATE recovery_movies SET title='Film fixture-secret' WHERE id=3")
         database = self.config.state_dir / "rescanarr.sqlite3"
         before = hashlib.sha256(database.read_bytes()).digest()
         server = Dashboard().serve(0, logging.getLogger("test"),
@@ -533,7 +537,26 @@ class RecoveryWorkerTests(unittest.TestCase):
         self.assertNotIn(b"token=private", raw)
         report = json.loads(raw)
         self.assertEqual(report["schema_version"], 1)
-        self.assertEqual(report["passes"][0]["movies"][0]["searches"][0]["release_count"], 1)
+        full_movie = report["passes"][0]["movies"][0]
+        self.assertEqual(full_movie["searches"][0]["release_count"], 400)
+        compact_url = base + "/api/v1/dashboard/outcomes?mode=recovery&pass_id=1"
+        with urlopen(compact_url, timeout=3) as response:
+            compact = response.read()
+        self.assertLess(len(compact), len(raw) // 100)
+        self.assertEqual(json.loads(compact), {"movies": [{
+            "movie_id": 3, "title": "Film [redacted]", "category": "no_eligible_release",
+            "needs_review": False, "attempts": [],
+        }]})
+        self.assertEqual(full_movie["category"], json.loads(compact)["movies"][0]["category"])
+        with urlopen(Request(compact_url, method="HEAD"), timeout=3) as response:
+            self.assertEqual(int(response.headers["Content-Length"]), len(compact))
+            self.assertEqual(response.read(), b"")
+        for query, status in (("mode=recovery", 400), ("mode=recovery&pass_id=1&download=1", 400),
+                              ("mode=recovery&pass_id=99", 404)):
+            with self.assertRaises(HTTPError) as invalid:
+                urlopen(base + "/api/v1/dashboard/outcomes?" + query, timeout=3)
+            self.assertEqual(invalid.exception.code, status)
+            invalid.exception.close()
         with self.assertRaises(HTTPError) as error:
             urlopen(Request(url, method="POST"), timeout=3)
         error.exception.close()

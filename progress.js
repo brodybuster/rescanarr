@@ -152,8 +152,13 @@
     }
     const [mode, pass] = state.pass.split(":");
     const filters = new URLSearchParams({mode, pass_id: pass});
-    byId("history-download").href = "api/v1/diagnostics?download=1&" + filters;
-    byId("history-summary").href = "api/v1/passes?" + filters;
+    for (const link of dashboard.querySelectorAll(".history-links a")) {
+      const [path, query] = link.getAttribute("href").split("?");
+      const params = new URLSearchParams(query);
+      params.set("mode", mode);
+      params.set("pass_id", pass);
+      link.setAttribute("href", `${path}?${params}`);
+    }
     return filters;
   }
 
@@ -224,11 +229,11 @@
       target.textContent = "Loading pass outcomes";
     }
     try {
-      const response = await fetch("api/v1/diagnostics?" + filters, {cache: "no-store"});
+      const response = await fetch("api/v1/dashboard/outcomes?" + filters, {cache: "no-store"});
       if (!response.ok) throw Error(response.status);
       const report = await response.json();
       if (request !== requestNumber || !target.isConnected) return;
-      loadedReport = {target, filters, movies: report.passes[0]?.movies || []};
+      loadedReport = {target, filters, movies: report.movies};
       renderOutcomes();
       return true;
     } catch (_) {

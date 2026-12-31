@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import app
 from progress_report import Dashboard, PostProcessingSnapshot, QueueJob, QueueSnapshot
-from reporting import json_report
+from reporting import dashboard_outcomes, json_report
 from scan_state import ScanState
 
 
@@ -154,6 +154,12 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                 self.assertIn('data-report="verified_import" data-pass="recovery:2" aria-label="Verified imports, 1"', card)
                 self.assertIn('data-report="outstanding" data-pass="recovery:2" aria-label="Outstanding downloads, 1"', card)
                 self.assertIn('data-report="needs-review" data-pass="recovery:2" aria-label="Needs Review, 2"', card)
+                for href, label in (
+                    ("diagnostics?download=1&amp;mode=recovery&amp;pass_id=2", "Full history"),
+                    ("unsuccessful?download=1&amp;mode=recovery&amp;pass_id=2", "Failed history"),
+                    ("passes?mode=recovery&amp;pass_id=2", "Summary"),
+                ):
+                    self.assertIn(f'href="api/v1/{href}">{label}</a>', html)
                 self.assertIn('<template id="history-pass-recovery:1"><section class="surface pass">', html)
                 self.assertNotIn('<template id="history-pass-recovery:2">', html)
                 self.assertIn("No recovery searches recorded yet.", html)
@@ -204,6 +210,14 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                 review_ids = [movie["movie_id"] for entry in result["passes"]
                               for movie in entry["movies"] if movie["needs_review"]]
                 self.assertEqual(review_ids, [failed_id])
+                for entry in result["passes"]:
+                    with self.subTest(mode=mode, pass_id=entry["pass_id"]):
+                        expected = [dict(movie_id=movie["movie_id"], title=movie["title"],
+                                         category=movie["category"], needs_review=movie["needs_review"],
+                                         attempts=[{key: attempt[key] for key in ("id", "title", "state", "download_id")}
+                                                   for attempt in movie["attempts"]])
+                                    for movie in entry["movies"] if movie["category"] != "search_pending"]
+                        self.assertEqual(dashboard_outcomes(scan.db, mode, entry["pass_id"]), {"movies": expected})
 
         dashboard = Dashboard()
         for mode in ("upgrade", "recovery"):

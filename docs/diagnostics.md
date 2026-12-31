@@ -11,12 +11,19 @@ docker compose exec -T rescanarr python /app/cli.py diagnostics --mode recovery 
 docker compose exec -T rescanarr python /app/cli.py diagnostics --mode upgrade --outcome no_search_results > empty-upgrade-searches.json
 ```
 
-The dashboard’s **Pass reports** selector includes historical passes and groups each pass’s **Needs Review** items using the movie-level `needs_review` flag. Its **Download diagnostics** link saves JSON. Each movie with recorded outcomes links to its searches and attempt history. The dashboard refreshes queue status, pass progress, and outcomes in the background every minute. The browser tab remembers the selected pass, title filter, expanded groups, activity view, and scroll position across automatic and manual refreshes. Use **Details** in Activity to open a movie’s diagnostic record. Later Radarr imports appear in Imports. When the migration’s saved timestamp reflects a later import, it is omitted from Searches.
+The dashboard’s **Pass reports** selector includes historical passes and groups each pass’s **Needs Review** items using the movie-level `needs_review` flag. Each movie with recorded outcomes links to its searches and attempt history. The dashboard refreshes queue status, pass progress, and outcomes in the background every minute. Pass reports fetch a compact list of movie outcomes and attempt summaries for the selected pass. The browser fetches candidate records when you open movie details or export diagnostics. The browser tab remembers the selected pass, title filter, expanded groups, activity view, and scroll position across automatic and manual refreshes. Use **Details** in Activity to open a movie’s diagnostic record. Later Radarr imports appear in Imports. When the migration’s saved timestamp reflects a later import, it is omitted from Searches.
+
+The three links in **Pass reports** use the selected pass:
+
+- **Full history** downloads every movie in the pass and its captured evidence.
+- **Failed history** downloads only unsuccessful or unresolved outcomes, including their captured evidence.
+- **Summary** opens a JSON view of the status and counts.
 
 The read-only HTTP API is available on the dashboard server. Methods are `GET` and `HEAD`. Filters are `mode=upgrade|recovery`, numeric `pass_id`, and `outcome`. Outcome filtering matches a movie outcome category, a saved state or outcome, or one of its search or attempt outcomes. `download=1` adds an attachment header. Pass IDs are scoped to operating mode. Combine both filters to select one exact pass.
 
 | Endpoint | Result |
 | --- | --- |
+| `/api/v1/dashboard/outcomes` | Compact outcome groups and attempt summaries for one pass. Requires both `mode` and `pass_id`. Omits release candidates and raw evidence. |
 | `/api/v1/passes` | Pass summaries, without nested movie records. Use mode and pass ID to narrow the list. |
 | `/api/v1/unsuccessful` | Pass summaries with nested unsuccessful or unresolved movie outcomes. Successful imports, excluded movies, in-progress work and search-only candidates are omitted. |
 | `/api/v1/movies/{movie_id}/attempts` | The Radarr movie’s captured searches, candidate metadata, attempts and native retry events in matching passes. Returns 404 if the movie has no matching records. |

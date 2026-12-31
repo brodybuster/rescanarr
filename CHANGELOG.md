@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.6 (2026-12-30)
+
+- Refresh Pass reports using compact outcomes and attempt summaries. Full candidate evidence remains available in diagnostics.
+- Add Full history, Failed history, and Summary links for the selected pass.
+
 ## 1.0.5 (2026-12-30)
 
 - Align Activity timestamps and Details links beneath each entry on narrow portrait screens.

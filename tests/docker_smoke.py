@@ -163,7 +163,11 @@ def smoke():
         ]
         docker("exec", worker, "sh", "-c", "test ! -e /config/outcomes")
         docker("restart", worker)
-        wait_until(lambda: lookup("http://127.0.0.1:9898/"), lambda page: "Recovery pass complete" in page)
+        page = wait_until(lambda: lookup("http://127.0.0.1:9898/"), lambda page: "Recovery pass complete" in page)
+        assert all(label in page for label in ("Full history", "Failed history", "Summary"))
+        compact = json.loads(lookup("http://127.0.0.1:9898/api/v1/dashboard/outcomes?mode=recovery&pass_id=1"))
+        assert [(item["movie_id"], item["category"]) for item in compact["movies"]] == [(1, "verified_import")]
+        assert "searches" not in compact["movies"][0]
         docker("exec", worker, "sh", "-c", "test ! -e /config/outcomes")
         assert json.loads(lookup(f"http://{mock}:8123/calls")) == {"searches": 2, "posts": 1}
         print("Container smoke passed for preview, search-only, active recovery, verified import and restart.")

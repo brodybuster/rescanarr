@@ -48,7 +48,7 @@ Every setting can be supplied in `.env` or as a literal value in the Compose fil
 | `RESCANARR_REQUEST_TIMEOUT` | `60` seconds for Radarr requests. |
 | `RESCANARR_WEB_PORT` | `9898` inside the container. Zero disables the dashboard listener. |
 | `RESCANARR_PORT_BINDING` | `9898:9898` on the host. When you choose a different nonzero listener port, set the binding’s target port to match. |
-| `RESCANARR_IMAGE` | `ghcr.io/brodybuster/rescanarr:1.0.5`. To use a local build, run `docker build -t rescanarr:1.0.5-local .` and set that tag here. |
+| `RESCANARR_IMAGE` | `ghcr.io/brodybuster/rescanarr:1.0.6`. To use a local build, run `docker build -t rescanarr:1.0.6-local .` and set that tag here. |
 | `RESCANARR_APPDATA` | `./appdata` on the host, mounted at `/config`. |
 | `MEDIA_NETWORK` | Required. The existing Docker network shared with your API services. |
 | `PUID`, `PGID`, `TZ` | Container user ID, group ID, and time zone. Defaults are `1000`, `1000`, and `UTC`. |
@@ -78,7 +78,7 @@ With a local Docker Engine, `python3 tests/docker_smoke.py` builds a uniquely ta
 | Finite recovery, candidate ranking, posting budgets, native retry and mode switching | `recovery_worker.py`, `release_policy.py`, `downloads.py` | Recovery search-only transition, ranking and multiple reasons, retry cap, native replacement, ambiguous/wrong import, explicit second pass | [Recovery](docs/recovery.md) |
 | Persistent recovery reports | `migration.py`, `recovery_worker.py`, `reporting.py` | Field parity for saved filenames and attempts, late import reconciliation, and restart without report files | [Recovery](docs/recovery.md#commands) |
 | Library removal reconciliation | `app.py`, `scan_state.py`, `reporting.py` | Pending, failed, imported, and tracked downloads across modes, plus incomplete library responses and read-only preview | [Library removals](docs/recovery.md#library-removals) |
-| Diagnostic JSON, dashboard and API isolation | `reporting.py`, `progress_report.py` | Filters, redaction, pagination-free pass retrieval, read-only HTTP, mode-aware activity, verified import history, cross-mode downloads, pass links, queue rendering | [Diagnostics](docs/diagnostics.md) |
+| Diagnostic JSON, dashboard and API isolation | `reporting.py`, `progress_report.py` | Filters, redaction, pagination-free pass retrieval, read-only HTTP, mode-aware activity, verified import history, cross-mode downloads, pass links, queue rendering, compact report parity and candidate-heavy response size | [Diagnostics](docs/diagnostics.md) |
 | Configuration and container | `app.load_config`, `scheduler.py`, `Dockerfile` | Startup validation, Compose interpolation, and shared scheduler regression. Container smoke requires a Docker host. | [Configure and run](#configure-and-run) |
 
 Live Radarr and SABnzbd behavior depends on installed versions, indexer results, and operator configuration.

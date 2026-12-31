@@ -1,6 +1,7 @@
 """Read-only diagnostic reports for the CLI and dashboard API."""
 import json
 import sqlite3
+from collections import defaultdict
 from contextlib import closing, contextmanager
 from urllib.parse import parse_qs
 
@@ -151,7 +152,7 @@ def recovery_review_count(db, pass_id):
         GROUP BY m.state,m.outcome,a.state
     """, (pass_id,))
     return sum(count for state, outcome, latest, count in rows
-               if needs_review("recovery", state, category(state, outcome, latest, ())))
+               if needs_review("recovery", state, category(state, outcome, latest)))
 
 
 def summaries(db, mode=None, pass_id=None):
@@ -193,7 +194,7 @@ def summaries(db, mode=None, pass_id=None):
     return result
 
 
-def category(state, outcome, latest, searches):
+def category(state, outcome, latest, search=None):
     if outcome in SUCCESS or state in SUCCESS:
         return "verified_import"
     if state == "waiting_radarr":
@@ -201,13 +202,13 @@ def category(state, outcome, latest, searches):
     if latest in ACTIVE or state in ("submitting", "grab_confirmed"):
         return "outstanding"
     if state in ("pending", "searching", "deferred"):
-        if searches and searches[-1]["execution"] == "search-only":
+        if search and search["execution"] == "search-only":
             return {
                 "eligible_candidate": "candidate_found", "candidate_selected": "candidate_found",
                 "search_api_failure": "search_error", "no_search_results": "no_search_results",
                 "no_eligible_candidates": "no_eligible_release",
                 "exhausted_eligible_candidates": "exhausted_candidates", "ineligible": "excluded",
-            }.get(searches[-1]["outcome"], "search_pending")
+            }.get(search["outcome"], "search_pending")
         return "search_pending"
     if state == "skipped":
         return "excluded"
@@ -222,15 +223,54 @@ def category(state, outcome, latest, searches):
     if state in ("search_error", "error"):
         return "search_error"
     if state in INELIGIBLE or outcome in INELIGIBLE:
-        if searches and searches[-1]["outcome"] in ("no_search_results", "exhausted_eligible_candidates"):
+        if search and search["outcome"] in ("no_search_results", "exhausted_eligible_candidates"):
             return {"no_search_results": "no_search_results",
-                    "exhausted_eligible_candidates": "exhausted_candidates"}[searches[-1]["outcome"]]
+                    "exhausted_eligible_candidates": "exhausted_candidates"}[search["outcome"]]
         return "no_eligible_release"
     if outcome and "attempt limit" in outcome:
         return "exhausted_candidates"
-    if outcome == "Eligible candidate" or (searches and searches[-1]["outcome"] == "eligible_candidate"):
+    if outcome == "Eligible candidate" or (search and search["outcome"] == "eligible_candidate"):
         return "candidate_found"
     return "other_review"
+
+
+def dashboard_outcomes(db, mode, pass_id):
+    """Project one pass into the fields rendered by the dashboard."""
+    recovery = mode == "recovery"
+    table, movie_id, order, outcome = (
+        ("recovery_movies", "id", "id", "m.outcome") if recovery
+        else ("movies", "movie_id", "position", "NULL")
+    )
+    pass_table = "recovery_passes" if recovery else "passes"
+    if db is None or db.execute(f"SELECT 1 FROM {pass_table} WHERE id=?", (pass_id,)).fetchone() is None:
+        raise LookupError
+    attempts = defaultdict(list)
+    for row in db.execute("""
+        SELECT movie_id,id,title,state,download_id FROM download_attempts
+        WHERE mode=? AND pass_id=? ORDER BY id
+    """, (mode, pass_id)):
+        attempt = dict(row)
+        attempts[attempt.pop("movie_id")].append(attempt)
+    searches = {row["movie_id"]: row for row in db.execute("""
+        SELECT movie_id,execution,outcome FROM diagnostics WHERE id IN (
+            SELECT max(id) FROM diagnostics WHERE mode=? AND pass_id=? GROUP BY movie_id
+        )
+    """, (mode, pass_id))}
+    movies = []
+    for row in db.execute(f"""
+        SELECT m.{movie_id} AS movie_id,m.title,m.state,{outcome} AS outcome,r.movie_id IS NOT NULL AS removed
+        FROM {table} m LEFT JOIN library_removals r
+          ON r.mode=? AND r.pass_id=m.pass_id AND r.movie_id=m.{movie_id}
+        WHERE m.pass_id=? ORDER BY m.{order}
+    """, (mode, pass_id)):
+        key = row["movie_id"]
+        history = attempts.get(key, [])
+        group = "removed" if row["removed"] else category(
+            row["state"], row["outcome"], history[-1]["state"] if history else None, searches.get(key))
+        if group != "search_pending":
+            movies.append(dict(movie_id=key, title=row["title"], category=group, attempts=history,
+                               needs_review=group != "removed" and needs_review(mode, row["state"], group)))
+    return {"movies": movies}
 
 
 def report_movies(db, mode, pass_id, movie_id=None, outcome=None, unsuccessful=False):
@@ -273,7 +313,8 @@ def report_movies(db, mode, pass_id, movie_id=None, outcome=None, unsuccessful=F
         retries = [dict(retry) for retry in db.execute("""
             SELECT recorded_at,state,detail,download_id FROM retry_events WHERE pass_id=? AND movie_id=? ORDER BY id
         """, (pass_id, key))] if mode == "recovery" else []
-        group = category(movie["state"], movie.get("outcome"), attempts[-1]["state"] if attempts else None, searches)
+        latest = searches[-1] if searches else {}
+        group = category(movie["state"], movie.get("outcome"), attempts[-1]["state"] if attempts else None, latest)
         removed = movie["removed_at"] is not None
         if unsuccessful and (removed or group in ("verified_import", "search_pending", "outstanding",
                                                    "native_retry", "candidate_found", "excluded")):
@@ -287,7 +328,6 @@ def report_movies(db, mode, pass_id, movie_id=None, outcome=None, unsuccessful=F
             destination = attempts[-1]["imported_movie_id"]
             if destination is not None:
                 import_group = "verified_import" if destination == key else "incorrect_movie_import"
-        latest = searches[-1] if searches else {}
         installed = latest.get("installed") or {
             "quality": {"id": None, "name": movie.get("quality")}, "languages": None,
             "edition": None, "custom_format_score": movie.get("file_score"),
@@ -345,6 +385,12 @@ def request_report(path, query, directory, radarr_url, secrets):
         raise ValueError("Invalid pass ID")
     movie_id = None
     route = parts[2:]
+    if route == ["dashboard", "outcomes"]:
+        if set(filters) != {"mode", "pass_id"}:
+            raise ValueError("A dashboard report requires one mode and pass ID")
+        with open_report(directory, radarr_url) as db:
+            report = sanitize(dashboard_outcomes(db, mode, pass_id), secrets)
+        return json.dumps(report, ensure_ascii=False, separators=(",", ":")).encode(), False
     if len(route) == 3 and route[0] == "movies" and route[2] == "attempts":
         movie_id = int(route[1])
         if not 0 < movie_id < 2**63:

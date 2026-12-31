@@ -257,6 +257,8 @@ def history_controls(passes, mode, current):
     if not passes:
         return ""
     passes = sorted(passes, key=lambda entry: entry["mode"] != mode)
+    selected = passes[0]
+    filters = f'mode={selected["mode"]}&amp;pass_id={selected["pass_id"]}'
     options = []
     cards = []
     for entry in passes:
@@ -269,8 +271,11 @@ def history_controls(passes, mode, current):
       <div class="history-picker"><label for="history-pass">Pass</label>
         <select id="history-pass">{"".join(options)}</select></div>
     </div>
-    <div class="history-links"><a id="history-download" href="api/v1/diagnostics?download=1">Download diagnostics</a>
-      <a id="history-summary" href="api/v1/passes">JSON summary</a></div>
+    <div class="history-links">
+      <a id="history-download" href="api/v1/diagnostics?download=1&amp;{filters}">Full history</a>
+      <a id="history-unsuccessful" title="Includes unsuccessful and unresolved outcomes" href="api/v1/unsuccessful?download=1&amp;{filters}">Failed history</a>
+      <a id="history-summary" href="api/v1/passes?{filters}">Summary</a>
+    </div>
     <div id="history-card" hidden></div>
     <div class="history-filter"><label for="history-filter">Filter by title</label>
       <input type="search" id="history-filter" autocomplete="off"></div>
