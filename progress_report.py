@@ -77,10 +77,17 @@ def link(url, label):
     return f'<a href="{escape(url, quote=True)}" target="_blank" rel="noopener noreferrer">{escape(label)} <span aria-hidden="true">↗</span></a>'
 
 
+def radarr_movie_url(radarr_url, slug):
+    return f"{radarr_url}/movie/{quote(str(slug), safe='')}"
+
+
 def movie_link(row, radarr_url, title=None):
     title = row["title"] if title is None else title
-    if slug := row["title_slug"]:
-        return link(f"{radarr_url}/movie/{quote(str(slug), safe='')}", title)
+    if row.get("removed_at") is None:
+        if slug := row.get("title_slug"):
+            return link(radarr_movie_url(radarr_url, slug), title)
+        if movie_id := row.get("movie_id"):
+            return link(f"radarr/movie/{movie_id}", title)
     return escape(title)
 
 
@@ -88,17 +95,18 @@ def activity_panel(key, rows, radarr_url, empty_message):
     items = []
     for index, row in enumerate(rows):
         title = f'{row["title"]} ({row["year"]})' if row.get("year") else row["title"]
+        title_link = movie_link(row, radarr_url, title)
+        details_link = ""
         if href := row.get("report_url"):
-            title_link = f'<a href="{escape(href, quote=True)}">{escape(title)}</a>'
-        else:
-            title_link = movie_link(row, radarr_url, title)
+            details_link = (f'<a class="movie-details" href="{escape(href, quote=True)}" '
+                            f'aria-label="Details for {escape(title, quote=True)}">Details</a>')
         detail = f'<p>{escape(row["detail"])}</p>' if row.get("detail") else ""
         badge = (f'<span class="outcome-tag {row["tone"]}">{escape(row["label"])}</span>'
                  if row.get("label") else "")
         when = (f'<time>{timestamp(row["recorded_at"])}</time>' if row["recorded_at"] is not None else "")
         visibility = ' data-extra hidden' if index >= 5 else ''
         items.append(f'<li{visibility}><div><strong>{title_link}</strong>{detail}</div>'
-                     f'<div class="outcome-status">{badge}{when}</div></li>')
+                     f'<div class="outcome-status">{badge}{when}{details_link}</div></li>')
     body = ('<ul class="outcome-list">' + "".join(items) + '</ul>' if items else
             f'<p class="empty">{escape(empty_message)}</p>')
     if len(items) > 5:
@@ -369,7 +377,7 @@ class Dashboard:
             self.last_good_queue = queue.checked_at
         radarr = config.radarr_web_url or config.radarr_url
         sab = config.sabnzbd_web_url or config.sabnzbd_url
-        next_title = movie_link(next_movie, radarr) if next_movie else "None"
+        next_title = movie_link(dict(next_movie), radarr) if next_movie else "None"
         movie_label = "Current Movie" if status == "Searching Radarr" else "Next Movie"
         preview = config.execution == "preview"
         mode = f"{config.mode.title()} · {title_case(config.execution)}"
@@ -443,7 +451,7 @@ class Dashboard:
                 finally:
                     temporary.unlink(missing_ok=True)
 
-    def serve(self, port, logger, host="0.0.0.0", config=None):
+    def serve(self, port, logger, host="0.0.0.0", config=None, movie_slug_lookup=None):
         dashboard = self
 
         class ReportHandler(BaseHTTPRequestHandler):
@@ -458,6 +466,9 @@ class Dashboard:
                 if url.path.startswith("/api/"):
                     self.send_report(url, send_body)
                     return
+                if match := re.fullmatch(r"/radarr/movie/([1-9][0-9]{0,9})", url.path):
+                    self.redirect_movie(int(match[1]))
+                    return
                 if url.path not in ("/", "/progress.html"):
                     self.send_error(404)
                     return
@@ -470,6 +481,25 @@ class Dashboard:
                 self.end_headers()
                 if send_body:
                     self.wfile.write(payload)
+
+            def redirect_movie(self, movie_id):
+                active = dashboard.config or config
+                if active is None or movie_slug_lookup is None:
+                    self.send_error(404)
+                    return
+                try:
+                    slug = movie_slug_lookup(active, movie_id)
+                except ConnectionError:
+                    self.send_error(502, "Radarr movie lookup unavailable")
+                    return
+                if not slug:
+                    self.send_error(404, "Radarr movie unavailable")
+                    return
+                self.send_response(302)
+                self.send_header("Location", radarr_movie_url(active.radarr_web_url or active.radarr_url, slug))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
             def send_report(self, url, send_body):
                 active = dashboard.config or config

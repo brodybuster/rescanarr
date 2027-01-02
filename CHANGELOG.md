@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.13 (2027-01-02)
+
+- Open movie titles in Radarr from Pass Reports and Activity, with a separate Details link for each movie’s JSON diagnostics.
+
 ## 1.0.12 (2026-12-31)
 
 - Add the Radarr `needs-review` tag when a movie newly enters Needs Review during active recovery.

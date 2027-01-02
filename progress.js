@@ -121,10 +121,23 @@
       for (const movie of group) {
         const item = document.createElement("li");
         item.dataset.key = String(movie.movie_id);
-        const link = document.createElement("a");
-        link.href = `api/v1/movies/${movie.movie_id}/attempts?${filters}`;
-        link.textContent = movie.title;
-        item.append(link);
+        const links = document.createElement("div");
+        links.className = "report-movie-links";
+        const removed = movie.category === "removed";
+        const title = document.createElement(removed ? "span" : "a");
+        title.textContent = movie.title;
+        if (!removed) {
+          title.href = `radarr/movie/${movie.movie_id}`;
+          title.target = "_blank";
+          title.rel = "noopener noreferrer";
+        }
+        const detailsLink = document.createElement("a");
+        detailsLink.className = "movie-details";
+        detailsLink.href = `api/v1/movies/${movie.movie_id}/attempts?${filters}`;
+        detailsLink.textContent = "Details";
+        detailsLink.setAttribute("aria-label", `Details for ${movie.title}`);
+        links.append(title, detailsLink);
+        item.append(links);
         if (movie.attempts.length) {
           const attempts = document.createElement("ul");
           for (const attempt of movie.attempts) {

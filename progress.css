@@ -105,7 +105,8 @@
   #rescanarr-progress .activity .show-activity { margin-top: 5px; color: var(--rp-green); border-color: var(--rp-line); }
   #rescanarr-progress .outcome-list { margin-top: 8px; }
   #rescanarr-progress .outcome-list li { padding: 8px 0; min-height: 49px; }
-  #rescanarr-progress .outcome-list a { font: inherit; }
+  #rescanarr-progress .outcome-list strong a { font: inherit; }
+  #rescanarr-progress .movie-details { font-size: 12px; }
   #rescanarr-progress .outcome-list a span { color: var(--rp-green); }
   #rescanarr-progress .outcome-list :is(p,time) { font-size: 12px; color: var(--rp-dim); }
   #rescanarr-progress .outcome-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 10px; }
@@ -158,6 +159,7 @@ body { margin: 0; background: light-dark(#edf0eb,#141915); color-scheme: light d
 #history-outcomes :is(h3,summary) { scroll-margin: 12px; }
 #history-outcomes ul { padding-left: 19px; }
 #history-outcomes li { margin-block: 4px; overflow-wrap: anywhere; }
+#history-outcomes .report-movie-links { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 10px; }
 
 #history-outcomes h3 { margin: 9px 0 3px; color: var(--rp-ink); font-size: 14px; }
 #history-outcomes section + section { margin-top: 11px; }

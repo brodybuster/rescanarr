@@ -10,6 +10,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from unittest.mock import patch
 
+import requests
+
 import app
 from progress_report import Dashboard, PostProcessingSnapshot, QueueJob, QueueSnapshot
 from reporting import dashboard_outcomes, json_report
@@ -259,15 +261,15 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                 self.assertIn('<span class="outcome-tag warning-text">Queued for Download</span><time>', downloads)
                 self.assertIn("Upgrade Pass 1", downloads)
                 self.assertIn("Recovery Pass 1", downloads)
-                self.assertIn('href="api/v1/movies/12/attempts?mode=recovery&amp;pass_id=1">Recovery outstanding (2025)</a>',
-                              downloads)
-                self.assertNotIn(">Details", downloads)
-                self.assertNotIn(">Details", imports)
-                self.assertNotIn(">Details", searches)
+                self.assertIn('href="radarr/movie/12" target="_blank"', downloads)
+                self.assertIn('href="api/v1/movies/12/attempts?mode=recovery&amp;pass_id=1" '
+                              'aria-label="Details for Recovery outstanding (2025)">Details</a>', downloads)
+                self.assertIn(">Details</a>", imports)
+                self.assertIn(">Details</a>", searches)
                 self.assertNotIn("REC_OUTSTANDING", downloads)
                 if mode == "recovery":
                     self.assertIn("Saved Recovery Check", searches)
-                    self.assertEqual(searches.count("Recovery failure"), 1)
+                    self.assertEqual(searches.count(">Recovery failure (2025) "), 1)
                     self.assertIn('<span class="outcome-tag warning-text">Candidate Selected</span><time>', searches)
                     self.assertIn('<span class="outcome-tag neutral">Search API Failure</span><time>', searches)
                     self.assertNotIn("Upgrade search", searches)
@@ -279,8 +281,8 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                     self.assertNotIn("Migrated unverified", imports)
                     self.assertNotIn("Upgrade imported", imports)
                 else:
-                    self.assertIn('href="api/v1/movies/1/attempts?mode=upgrade&amp;pass_id=1">Upgrade search</a>',
-                                  searches)
+                    self.assertIn('href="api/v1/movies/1/attempts?mode=upgrade&amp;pass_id=1" '
+                                  'aria-label="Details for Upgrade search">Details</a>', searches)
                     self.assertIn('<span class="outcome-tag warning-text">Suitable Release Found</span><time>', searches)
                     self.assertNotIn("Saved Recovery Check", searches)
                     self.assertIn("Upgrade imported", imports)
@@ -413,6 +415,26 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                 urlopen(base + path, timeout=3)
             self.assertEqual(error.exception.code, 404)
             error.exception.close()
+
+    def test_radarr_movie_links_resolve_internal_ids_with_the_public_web_url(self):
+        server = Dashboard().serve(0, logging.getLogger("test"), host="127.0.0.1", config=self.config,
+                                   movie_slug_lookup=app.lookup_radarr_movie_slug)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}/radarr/movie/"
+        with patch.object(app.RadarrClient, "movie", side_effect=[{"titleSlug": "slug with spaces"}, None,
+                                                                 requests.Timeout("private fixture")]) as lookup:
+            response = requests.get(base + "12", allow_redirects=False, timeout=3)
+            self.assertEqual(response.status_code, 302)
+            self.assertEqual(response.headers["Location"], "https://radarr.example/radarr/movie/slug%20with%20spaces")
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            lookup.assert_called_once_with(12)
+            self.assertEqual(requests.get(base + "13", timeout=3).status_code, 404)
+            unavailable = requests.get(base + "14", timeout=3)
+            self.assertEqual(unavailable.status_code, 502)
+            self.assertNotIn("private fixture", unavailable.text)
+            self.assertEqual(requests.get(base + "invalid", timeout=3).status_code, 404)
+            self.assertEqual(lookup.call_count, 3)
 
     def test_listener_never_serves_a_saved_progress_symlink(self):
         private = self.path / "secret.txt"

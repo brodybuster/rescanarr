@@ -194,7 +194,7 @@ def get_poll_interval(config: AppConfig) -> int:
 
 def start_web_server(config: AppConfig, logger: logging.Logger) -> None:
     if config.web_port:
-        DASHBOARD.serve(config.web_port, logger, config=config)
+        DASHBOARD.serve(config.web_port, logger, config=config, movie_slug_lookup=lookup_radarr_movie_slug)
 
 
 def setup_logging(config_path: Path) -> tuple[logging.Logger, Path]:
@@ -362,6 +362,16 @@ class RadarrClient:
         })
         if not isinstance(response, dict) or response.get("guid") != release["guid"]:
             raise ValueError("Unrecognized Radarr grab response")
+
+
+def lookup_radarr_movie_slug(config, movie_id):
+    client = RadarrClient(config.radarr_url, config.api_key, config.request_timeout)
+    try:
+        with client.session:
+            movie = client.movie(movie_id)
+    except API_ERRORS:
+        raise ConnectionError from None
+    return movie.get("titleSlug") if movie else None
 
 
 class Sabnzbd:
