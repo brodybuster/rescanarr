@@ -134,6 +134,8 @@
         const detailsLink = document.createElement("a");
         detailsLink.className = "movie-details";
         detailsLink.href = `api/v1/movies/${movie.movie_id}/attempts?${filters}`;
+        detailsLink.target = "_blank";
+        detailsLink.rel = "noopener noreferrer";
         detailsLink.textContent = "Details";
         detailsLink.setAttribute("aria-label", `Details for ${movie.title}`);
         links.append(title, detailsLink);

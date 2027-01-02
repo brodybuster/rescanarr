@@ -98,7 +98,8 @@ def activity_panel(key, rows, radarr_url, empty_message):
         title_link = movie_link(row, radarr_url, title)
         details_link = ""
         if href := row.get("report_url"):
-            details_link = (f'<a class="movie-details" href="{escape(href, quote=True)}" '
+            details_link = (f'<a class="movie-details" href="{escape(href, quote=True)}" target="_blank" '
+                            f'rel="noopener noreferrer" '
                             f'aria-label="Details for {escape(title, quote=True)}">Details</a>')
         detail = f'<p>{escape(row["detail"])}</p>' if row.get("detail") else ""
         badge = (f'<span class="outcome-tag {row["tone"]}">{escape(row["label"])}</span>'
@@ -333,9 +334,9 @@ def history_controls(passes, mode, current):
         <select id="history-pass">{"".join(options)}</select></div>
     </div>
     <div class="history-links">
-      <a id="history-download" href="api/v1/diagnostics?download=1&amp;{filters}">Full History</a>
-      <a id="history-unsuccessful" title="Includes unsuccessful and unresolved outcomes" href="api/v1/unsuccessful?download=1&amp;{filters}">Failed History</a>
-      <a id="history-summary" href="api/v1/passes?{filters}">Summary</a>
+      <a id="history-download" href="api/v1/diagnostics?download=1&amp;{filters}" target="_blank" rel="noopener noreferrer">Full History</a>
+      <a id="history-unsuccessful" title="Includes unsuccessful and unresolved outcomes" href="api/v1/unsuccessful?download=1&amp;{filters}" target="_blank" rel="noopener noreferrer">Failed History</a>
+      <a id="history-summary" href="api/v1/passes?{filters}" target="_blank" rel="noopener noreferrer">Summary</a>
     </div>
     <div id="history-card" hidden></div>
     <div id="history-outcomes" aria-live="polite"></div>

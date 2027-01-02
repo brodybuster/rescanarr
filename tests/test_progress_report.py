@@ -183,7 +183,7 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                     ("unsuccessful?download=1&amp;mode=recovery&amp;pass_id=2", "Failed History"),
                     ("passes?mode=recovery&amp;pass_id=2", "Summary"),
                 ):
-                    self.assertIn(f'href="api/v1/{href}">{label}</a>', html)
+                    self.assertIn(f'href="api/v1/{href}" target="_blank" rel="noopener noreferrer">{label}</a>', html)
                 self.assertIn('<template id="history-pass-recovery:1"><section class="surface pass">', html)
                 self.assertNotIn('<template id="history-pass-recovery:2">', html)
                 self.assertIn("Recovery Snapshot Started on <time", html.split('id="history-pass-recovery:1"')[1])
@@ -263,6 +263,7 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                 self.assertIn("Recovery Pass 1", downloads)
                 self.assertIn('href="radarr/movie/12" target="_blank"', downloads)
                 self.assertIn('href="api/v1/movies/12/attempts?mode=recovery&amp;pass_id=1" '
+                              'target="_blank" rel="noopener noreferrer" '
                               'aria-label="Details for Recovery outstanding (2025)">Details</a>', downloads)
                 self.assertIn(">Details</a>", imports)
                 self.assertIn(">Details</a>", searches)
@@ -282,6 +283,7 @@ class EnvironmentAndDashboardTests(unittest.TestCase):
                     self.assertNotIn("Upgrade imported", imports)
                 else:
                     self.assertIn('href="api/v1/movies/1/attempts?mode=upgrade&amp;pass_id=1" '
+                                  'target="_blank" rel="noopener noreferrer" '
                                   'aria-label="Details for Upgrade search">Details</a>', searches)
                     self.assertIn('<span class="outcome-tag warning-text">Suitable Release Found</span><time>', searches)
                     self.assertNotIn("Saved Recovery Check", searches)

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.14 (2027-01-02)
+
+- Open Details and pass-level diagnostic links in a new tab.
+
 ## 1.0.13 (2027-01-02)
 
 - Open movie titles in Radarr from Pass Reports and Activity, with a separate Details link for each movie’s JSON diagnostics.
