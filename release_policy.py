@@ -119,8 +119,6 @@ def evaluate(mode, movie_id, current, releases, history=(), attempted=()):
         else:
             if quality(release).get("id") != quality(current).get("id"):
                 reasons.append("quality_mismatch")
-            if language_ids(release) != language_ids(current):
-                reasons.append("language_mismatch")
             if (release.get("edition") or "").strip().casefold() != (current.get("edition") or "").strip().casefold():
                 reasons.append("edition_mismatch")
             if type(score) is not int or (score < floor and not exact_original):

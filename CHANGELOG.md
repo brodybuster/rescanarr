@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.15 (2027-01-02)
+
+- Use Radarr’s language eligibility decisions for recovery releases.
+
 ## 1.0.14 (2027-01-02)
 
 - Open Details and pass-level diagnostic links in a new tab.

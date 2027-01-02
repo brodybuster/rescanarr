@@ -7,7 +7,7 @@ Rescanarr checks a Radarr library for upgrades or compatible replacement release
 | Mode | Behavior |
 | --- | --- |
 | `upgrade` | Repeatedly checks monitored, released movies. Applies the ignore tag, the age of the installed file when known, and Radarr’s last-search cooldown. Searches never-searched movies first, then oldest search, file date, and title. Every hour the worker refreshes the library and appends newly eligible titles. Deferred movies retain their order. Selects the first approved, downloadable Usenet response mapped to the intended movie and submits it through Radarr’s normal approval path. |
-| `recovery` | Works through an explicitly initialized snapshot of all movies with existing files, including unmonitored titles. Exact quality ID, language set and normalized edition must match. Takes eligible higher scores first, then the verified original posting, then other eligible ties. The only rejection eligible for override is the single existing-file equal-or-higher-score rejection for a tie or verified original. Scoped recovery behavior and completion are described in the [recovery guide](docs/recovery.md). |
+| `recovery` | Works through an explicitly initialized snapshot of all movies with existing files, including unmonitored titles. Exact quality ID and normalized edition must match. Radarr handles language eligibility. Takes eligible higher scores first, then the verified original posting, then other eligible ties. The only rejection eligible for override is the single existing-file equal-or-higher-score rejection for a tie or verified original. Scoped recovery behavior and completion are described in the [recovery guide](docs/recovery.md). |
 
 ## Execution levels
 
@@ -48,7 +48,7 @@ Every setting can be supplied in `.env` or as a literal value in the Compose fil
 | `RESCANARR_REQUEST_TIMEOUT` | `60` seconds for Radarr requests. |
 | `RESCANARR_WEB_PORT` | `9898` inside the container. Zero disables the dashboard listener. |
 | `RESCANARR_PORT_BINDING` | `9898:9898` on the host. When you choose a different nonzero listener port, set the binding’s target port to match. |
-| `RESCANARR_IMAGE` | `ghcr.io/brodybuster/rescanarr:1.0.14`. To use a local build, run `docker build -t rescanarr:1.0.14-local .` and set that tag here. |
+| `RESCANARR_IMAGE` | `ghcr.io/brodybuster/rescanarr:1.0.15`. To use a local build, run `docker build -t rescanarr:1.0.15-local .` and set that tag here. |
 | `RESCANARR_APPDATA` | `./appdata` on the host, mounted at `/config`. |
 | `MEDIA_NETWORK` | Required. The existing Docker network shared with your API services. |
 | `PUID`, `PGID`, `TZ` | Container user ID, group ID, and time zone. Defaults are `1000`, `1000`, and `UTC`. |
@@ -77,7 +77,7 @@ With a local Docker Engine, `python3 tests/docker_smoke.py` builds a uniquely ta
 | Contract | Implementation | Offline coverage | Reference |
 | --- | --- | --- | --- |
 | Full SABnzbd gate and upgrade eligibility, refresh and pacing | `app.py`, `scan_state.py` | Queue parser, polling, FIFO, cooldown, post-search recheck, progress | [Operating modes](#operating-modes) |
-| Finite recovery, candidate ranking, posting budgets, native retry and mode switching | `recovery_worker.py`, `release_policy.py`, `downloads.py` | Recovery search-only transition, Needs Review tag transitions, ranking and multiple reasons, retry cap, native replacement, ambiguous/wrong import, explicit second pass | [Recovery](docs/recovery.md) |
+| Finite recovery, candidate ranking, posting budgets, native retry and mode switching | `recovery_worker.py`, `release_policy.py`, `downloads.py` | Recovery search-only transition, Needs Review tag transitions, ranking, Radarr language rejections and multiple reasons, retry cap, native replacement, ambiguous/wrong import, explicit second pass | [Recovery](docs/recovery.md) |
 | Persistent recovery reports | `migration.py`, `recovery_worker.py`, `reporting.py` | Field parity for saved filenames and attempts, late import reconciliation, and restart without report files | [Recovery](docs/recovery.md#commands) |
 | Library removal reconciliation | `app.py`, `scan_state.py`, `reporting.py` | Pending, failed, imported, and tracked downloads across modes, plus incomplete library responses and read-only preview | [Library removals](docs/recovery.md#library-removals) |
 | Diagnostic JSON, dashboard and API isolation | `reporting.py`, `progress_report.py` | Filters, redaction, pagination-free pass retrieval, read-only HTTP, mode-aware activity, verified import history, cross-mode downloads, pass links, mode and snapshot header, recovery completion estimate, queue rendering, new-tab Radarr movie and diagnostic links, compact report parity and candidate-heavy response size | [Diagnostics](docs/diagnostics.md) |

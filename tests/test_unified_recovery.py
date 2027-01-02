@@ -696,9 +696,11 @@ class MigrationAndRankingTests(unittest.TestCase):
             migrate(self.scan.db, self.source, self.destination)
 
     def test_multiple_rejection_reasons_and_verified_original_priority(self):
-        offers = [release("tie", 100), release("original", 90), release("better", 112),
+        offers = [release("tie", 100, languages=[{"id": 7}]), release("original", 90), release("better", 112),
                   release("blocked", 100, languages=[{"id": 7}], edition="Extended",
-                          quality={"quality": {"id": 2}}, rejections=[TIE, "Blocklisted"])]
+                          quality={"quality": {"id": 2}}, rejections=[TIE, "Blocklisted"]),
+                  release("language-rejected", 100, languages=[{"id": 7}],
+                          rejections=[TIE, "Language Dutch is not wanted in profile"])]
         history = [
             {"id": 1, "date": "2026-12-02", "eventType": "grabbed", "downloadId": "last",
              "data": {"indexerId": 2, "guid": "original"}},
@@ -708,8 +710,10 @@ class MigrationAndRankingTests(unittest.TestCase):
         ranked, details = evaluate("recovery", 3, CURRENT, offers, history)
         self.assertEqual([row["title"] for row, _ in ranked], ["better", "original", "tie"])
         self.assertTrue(details[1]["verified_original"])
+        self.assertEqual(details[0]["languages"], [7])
         self.assertEqual(set(details[3]["reasons"]),
-                         {"quality_mismatch", "language_mismatch", "edition_mismatch", "radarr_rejected"})
+                         {"quality_mismatch", "edition_mismatch", "radarr_rejected"})
+        self.assertEqual(details[4]["reasons"], ["radarr_rejected"])
         self.assertEqual(classify("Aborted, cannot be completed"), "articles_unavailable")
         self.assertEqual(classify("Unpacking failed"), "post_processing_failed")
         self.assertEqual(classify("Unknown error"), "download_failed")
